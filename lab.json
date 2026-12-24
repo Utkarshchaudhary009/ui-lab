@@ -28,14 +28,15 @@
     },
     "smoke-card": {
       "id": "smoke-card",
-      "title": "Smoke Card",
+      "title": "Smoke Card v2",
       "tags": [
-        "smoke"
+        "smoke",
+        "v2"
       ],
-      "source": "export const meta = { title: \"Smoke Card\", description: \"Temporary\", tags: [\"smoke\"] };\nexport default () => <div className=\"p-8 text-2xl font-bold text-emerald-600\">Smoke works</div>;\n",
+      "source": "export const meta = { title: \"Smoke Card v2\", description: \"Updated\", tags: [\"smoke\", \"v2\"] };\nexport default () => <div className=\"p-8 text-2xl font-bold text-emerald-600\">Smoke v2</div>;\n",
       "createdAt": "2026-12-24T11:45:00.799Z",
-      "updatedAt": "2026-12-24T11:45:00.799Z",
-      "description": "Temporary"
+      "updatedAt": "2026-12-24T11:45:02.042Z",
+      "description": "Updated"
     }
   }
 }
