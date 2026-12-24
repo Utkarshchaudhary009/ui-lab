@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { LabError } from "../src/lab/core.js";
 import { handleLabApi } from "./api.js";
 import { createGitHubStore } from "./github-store.js";
+import { createMongoStore } from "./mongo-store.js";
 
 const MAX_BODY_BYTES = 300_000;
 
@@ -21,9 +22,19 @@ function originFromRequest(req: IncomingMessage): string {
 }
 
 function storeFromEnv() {
+  const mongoUri = process.env.MONGODB_URI;
+  if (mongoUri) {
+    return createMongoStore({
+      uri: mongoUri,
+      dbName: process.env.LAB_MONGODB_DB || "ui-lab",
+    });
+  }
   const repo = process.env.LAB_GITHUB_REPO;
   if (!repo) {
-    throw new LabError("LAB_GITHUB_REPO is not configured", 500);
+    throw new LabError(
+      "MONGODB_URI or LAB_GITHUB_REPO must be configured",
+      500,
+    );
   }
   return createGitHubStore({
     repo,

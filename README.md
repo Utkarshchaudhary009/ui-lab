@@ -42,8 +42,8 @@ stack trace, so a broken component never takes down the gallery.
 
 ## Publish to the hosted lab
 
-The hosted lab stores previews in the public repo's `lab-data` branch, so publishing is instant and
-does not trigger a redeploy. Each preview gets a stable URL:
+The hosted lab stores previews in MongoDB Atlas (provisioned through Vercel Marketplace), so
+publishing is instant and does not trigger a redeploy. Each preview gets a stable URL:
 
 - View: `https://<lab-host>/p/<id>`
 - Standalone embed: `https://<lab-host>/embed/<id>`
@@ -146,11 +146,14 @@ curl -fsS -X DELETE "$UI_LAB_URL/api/lab/previews/pricing-card" \
 - **Isolated iframes**: previews render in same-origin iframes so Tailwind breakpoints (`sm:`, `md:`,
   `lg:`) react to the chosen viewport, not the browser window.
 - **Viewport switcher**: Mobile (390px), Tablet (768px), Desktop (1280px), and Full width.
-- **Hosted storage**: `server/github-store.ts` keeps the catalog in `lab.json` on the `lab-data`
-  branch of `LAB_GITHUB_REPO`; `api/lab/*` exposes CRUD with bearer-token auth via `LAB_WRITE_TOKEN`.
-- **Self-hosted env**: `LAB_GITHUB_REPO`, `LAB_GITHUB_TOKEN`, optional `LAB_DATA_BRANCH` (default
-  `lab-data`) and `LAB_DATA_PATH` (default `lab.json`), and `LAB_WRITE_TOKEN`. Vercel deploys are
-  disabled for the `lab-data` branch in `vercel.json`.
+- **Hosted storage**: `server/mongo-store.ts` keeps previews in the `previews` collection of the
+  `ui-lab` database in MongoDB Atlas via `MONGODB_URI`; `api/lab/*` exposes CRUD with bearer-token
+  auth via `LAB_WRITE_TOKEN`. If `MONGODB_URI` is unset, `server/github-store.ts` falls back to
+  `lab.json` on the `lab-data` branch of `LAB_GITHUB_REPO`.
+- **Env**: `MONGODB_URI` (injected by the Vercel MongoDB Atlas integration), optional
+  `LAB_MONGODB_DB` (default `ui-lab`), `LAB_WRITE_TOKEN`; GitHub fallback uses `LAB_GITHUB_REPO`,
+  `LAB_GITHUB_TOKEN`, optional `LAB_DATA_BRANCH` (default `lab-data`) and `LAB_DATA_PATH` (default
+  `lab.json`). Vercel deploys are disabled for the `lab-data` branch in `vercel.json`.
 - **Browser editing**: on the hosted lab, click **Add token** and paste `UI_LAB_TOKEN` to create and
   delete previews from the gallery. Use **Change token** to replace or remove a rejected token; the
   token stays in that browser's localStorage.

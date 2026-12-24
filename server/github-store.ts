@@ -1,48 +1,29 @@
 import {
-  extractSourceMeta,
-  humanizeId,
   LabError,
-  normalizeDescription,
-  normalizeSource,
-  normalizeTags,
-  normalizeTitle,
   PREVIEW_ID_PATTERN,
   type PreviewRecord,
-  type PreviewSummary,
-  parsePreviewMeta,
   previewFile,
-  slugForTitle,
-  templateFor,
   toSummary,
   validateId,
 } from "../src/lab/core.js";
+import {
+  baseIdForTitle,
+  conflictId,
+  finalizeCreate,
+  type PreviewStore,
+  prepareCreate,
+  updateRecordFor,
+} from "./store-records.js";
+
+export type {
+  CreateInput,
+  PreviewStore,
+  UpdateInput,
+} from "./store-records.js";
 
 type StoredState = {
   version: 1;
   previews: Record<string, PreviewRecord>;
-};
-
-export type CreateInput = {
-  id?: unknown;
-  title?: unknown;
-  description?: unknown;
-  tags?: unknown;
-  source?: unknown;
-};
-
-export type UpdateInput = {
-  title?: unknown;
-  description?: unknown;
-  tags?: unknown;
-  source?: unknown;
-};
-
-export type PreviewStore = {
-  list(): Promise<PreviewSummary[]>;
-  get(id: string): Promise<PreviewRecord>;
-  create(input: CreateInput): Promise<PreviewRecord>;
-  update(id: string, input: UpdateInput): Promise<PreviewRecord>;
-  remove(id: string): Promise<PreviewSummary>;
 };
 
 export type GitHubStoreConfig = {
@@ -77,42 +58,6 @@ function parseState(raw: string): StoredState {
     version: 1,
     previews: { ...(data as StoredState).previews },
   };
-}
-
-function conflictId(
-  previews: Record<string, PreviewRecord>,
-  base: string,
-): string {
-  if (!previews[base]) {
-    return base;
-  }
-  for (let counter = 2; counter <= 1000; counter += 1) {
-    const candidate = `${base.slice(0, 44)}-${counter}`;
-    if (!previews[candidate]) {
-      return candidate;
-    }
-  }
-  throw new LabError("Too many previews with that title", 409);
-}
-
-function nextSourceForTitle(
-  source: string,
-  metaTitle: string,
-  nextTitle: string,
-  id: string,
-): string {
-  if (metaTitle === nextTitle) {
-    return source;
-  }
-  const titlePattern = /(title\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/;
-  if (!titlePattern.test(source)) {
-    return source;
-  }
-  const next = source.replace(
-    titlePattern,
-    (_match, prefix: string) => `${prefix}${JSON.stringify(nextTitle)}`,
-  );
-  return parsePreviewMeta(next, id).title === nextTitle ? next : source;
 }
 
 export function createGitHubStore(config: GitHubStoreConfig): PreviewStore {
@@ -261,55 +206,25 @@ export function createGitHubStore(config: GitHubStoreConfig): PreviewStore {
     get,
 
     async create(input) {
-      const hasSource = input.source !== undefined;
-      const source = hasSource ? normalizeSource(input.source) : undefined;
-      const explicitId =
-        input.id !== undefined && input.id !== null && input.id !== ""
-          ? validateId(input.id)
-          : undefined;
-      const parsed =
-        source !== undefined ? extractSourceMeta(source) : undefined;
-      const rawTitle =
-        input.title !== undefined && input.title !== null && input.title !== ""
-          ? input.title
-          : (parsed?.title ??
-            (explicitId ? humanizeId(explicitId) : undefined));
-      const title = normalizeTitle(rawTitle);
-      const description =
-        input.description !== undefined
-          ? normalizeDescription(input.description)
-          : parsed?.description;
-      const tags =
-        input.tags !== undefined
-          ? normalizeTags(input.tags)
-          : (parsed?.tags ?? []);
+      const prepared = prepareCreate(input);
       const now = new Date().toISOString();
-
-      return mutate(`lab: create ${title}`, (state) => {
+      return mutate(`lab: create ${prepared.title}`, (state) => {
         let id: string;
-        if (explicitId) {
-          if (state.previews[explicitId]) {
-            throw new LabError(`Preview already exists: ${explicitId}`, 409);
+        if (prepared.explicitId) {
+          if (state.previews[prepared.explicitId]) {
+            throw new LabError(
+              `Preview already exists: ${prepared.explicitId}`,
+              409,
+            );
           }
-          id = explicitId;
+          id = prepared.explicitId;
         } else {
-          id = conflictId(state.previews, slugForTitle(title));
+          id = conflictId(
+            Object.keys(state.previews),
+            baseIdForTitle(prepared.title),
+          );
         }
-        const finalSource =
-          source !== undefined
-            ? nextSourceForTitle(source, parsed?.title ?? title, title, id)
-            : templateFor(id, title, tags, description);
-        const record: PreviewRecord = {
-          id,
-          title,
-          tags,
-          source: finalSource,
-          createdAt: now,
-          updatedAt: now,
-        };
-        if (description) {
-          record.description = description;
-        }
+        const record = finalizeCreate(prepared, id, now);
         return {
           state: { ...state, previews: { ...state.previews, [id]: record } },
           result: record,
@@ -325,41 +240,7 @@ export function createGitHubStore(config: GitHubStoreConfig): PreviewStore {
         if (!existing) {
           throw new LabError(`Preview not found: ${id}`, 404);
         }
-        const hasSource = input.source !== undefined;
-        const nextSource = hasSource
-          ? normalizeSource(input.source)
-          : existing.source;
-        const parsed = hasSource ? extractSourceMeta(nextSource) : undefined;
-        const title =
-          input.title !== undefined
-            ? normalizeTitle(input.title)
-            : (parsed?.title ?? existing.title);
-        const description =
-          input.description !== undefined
-            ? normalizeDescription(input.description)
-            : (parsed?.description ?? existing.description);
-        const tags =
-          input.tags !== undefined
-            ? normalizeTags(input.tags)
-            : parsed?.tags !== undefined
-              ? normalizeTags(parsed.tags)
-              : existing.tags;
-        const sourceMetaTitle =
-          parsed?.title ?? extractSourceMeta(nextSource).title;
-        const record: PreviewRecord = {
-          id,
-          title,
-          tags,
-          source:
-            sourceMetaTitle !== undefined && sourceMetaTitle !== title
-              ? nextSourceForTitle(nextSource, sourceMetaTitle, title, id)
-              : nextSource,
-          createdAt: existing.createdAt,
-          updatedAt: now,
-        };
-        if (description) {
-          record.description = description;
-        }
+        const record = updateRecordFor(existing, input, now);
         return {
           state: { ...state, previews: { ...state.previews, [id]: record } },
           result: record,

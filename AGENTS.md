@@ -23,10 +23,12 @@ A preview is one TSX source with a default-exported React component and optional
 ## Architecture
 
 - `src/lab/` client: gallery, preview page, runtime TSX compiler (`runtime.ts`), API client.
-- `server/`: preview core validation, GitHub-backed store (`lab.json` on `lab-data` branch), API
-  handler. `api/lab/*` are Vercel Functions; `vite.config.ts` serves the same API locally.
-- Hosted data lives in GitHub, not Postgres/Blob: `LAB_GITHUB_REPO`, `LAB_GITHUB_TOKEN`,
-  `LAB_DATA_BRANCH`, `LAB_DATA_PATH`; writes require `LAB_WRITE_TOKEN` (Bearer).
+- `server/`: preview core validation, MongoDB store (`previews` collection in the `ui-lab`
+  database), GitHub fallback store (`lab.json` on `lab-data` branch), API handler. `api/lab/*` are
+  Vercel Functions; `vite.config.ts` serves the same API locally.
+- Hosted data lives in MongoDB Atlas: `MONGODB_URI`, optional `LAB_MONGODB_DB` (default `ui-lab`);
+  if `MONGODB_URI` is unset it falls back to `LAB_GITHUB_REPO`, `LAB_GITHUB_TOKEN`,
+  `LAB_DATA_BRANCH`, `LAB_DATA_PATH`. Writes require `LAB_WRITE_TOKEN` (Bearer).
 - Preview source is not the app. Never import from `previews/` in `src/`.
 
 ## Rules
