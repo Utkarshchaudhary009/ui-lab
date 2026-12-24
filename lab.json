@@ -25,6 +25,17 @@
       "createdAt": "2026-12-24T11:44:27.660Z",
       "updatedAt": "2026-12-24T11:44:27.660Z",
       "description": "Centered email and password form with validation states."
+    },
+    "smoke-card": {
+      "id": "smoke-card",
+      "title": "Smoke Card",
+      "tags": [
+        "smoke"
+      ],
+      "source": "export const meta = { title: \"Smoke Card\", description: \"Temporary\", tags: [\"smoke\"] };\nexport default () => <div className=\"p-8 text-2xl font-bold text-emerald-600\">Smoke works</div>;\n",
+      "createdAt": "2026-12-24T11:45:00.799Z",
+      "updatedAt": "2026-12-24T11:45:00.799Z",
+      "description": "Temporary"
     }
   }
 }
