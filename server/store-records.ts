@@ -19,6 +19,7 @@ export type CreateInput = {
   description?: unknown;
   tags?: unknown;
   source?: unknown;
+  ownerId?: string;
 };
 
 export type UpdateInput = {
@@ -26,6 +27,7 @@ export type UpdateInput = {
   description?: unknown;
   tags?: unknown;
   source?: unknown;
+  ownerId?: string;
 };
 
 export type PreviewStore = {
@@ -43,6 +45,7 @@ export type PreparedCreate = {
   tags: string[];
   source?: string;
   sourceTitle?: string;
+  ownerId?: string;
 };
 
 export function nextSourceForTitle(
@@ -116,6 +119,9 @@ export function prepareCreate(input: CreateInput): PreparedCreate {
       prepared.sourceTitle = parsed.title;
     }
   }
+  if (input.ownerId) {
+    prepared.ownerId = input.ownerId;
+  }
   return prepared;
 }
 
@@ -142,6 +148,9 @@ export function finalizeCreate(
   };
   if (prepared.description) {
     record.description = prepared.description;
+  }
+  if (prepared.ownerId) {
+    record.ownerId = prepared.ownerId;
   }
   return record;
 }
@@ -184,6 +193,10 @@ export function updateRecordFor(
   };
   if (description) {
     record.description = description;
+  }
+  const ownerId = existing.ownerId ?? input.ownerId;
+  if (ownerId) {
+    record.ownerId = ownerId;
   }
   return record;
 }

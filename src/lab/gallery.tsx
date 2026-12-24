@@ -1,20 +1,20 @@
+import { SignInButton, UserButton } from "@clerk/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AgentKeysDialog } from "./agent-keys-dialog";
 import {
   deletePreview,
   fetchConfig,
   fetchPreviews,
-  getWriteToken,
   type LabConfig,
   type LabSummary,
-  setWriteToken,
 } from "./api";
+import { useLabAuth } from "./auth";
 import { CopyCommand } from "./copy-command";
 import { filterPreviews } from "./filter";
-import { PlusIcon, SearchIcon, TrashIcon, XIcon } from "./icons";
+import { KeyIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "./icons";
 import { NewPreviewDialog } from "./new-preview-dialog";
 import { previewPath } from "./route";
 import { ScaledPreview } from "./scaled-frame";
-import { TokenDialog } from "./token-dialog";
 
 const LOCAL_CREATE_COMMAND = 'bun run lab new "Hero section"';
 const HOSTED_CREATE_COMMAND =
@@ -27,20 +27,24 @@ export function Gallery({
   query: string;
   onQueryChange: (value: string) => void;
 }) {
+  const auth = useLabAuth();
   const [previews, setPreviews] = useState<LabSummary[] | null>(null);
-  const [config, setConfig] = useState<LabConfig>({ requiresAuth: false });
+  const [config, setConfig] = useState<LabConfig | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [token, setTokenState] = useState(() => getWriteToken());
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [tokenDialogOpen, setTokenDialogOpen] = useState(false);
+  const [keysDialogOpen, setKeysDialogOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const closeDialog = useCallback(() => setDialogOpen(false), []);
-  const closeTokenDialog = useCallback(() => setTokenDialogOpen(false), []);
+  const closeKeysDialog = useCallback(() => setKeysDialogOpen(false), []);
+  const authKey = auth.isLoaded ? (auth.userId ?? "anon") : "loading";
 
   useEffect(() => {
+    if (authKey === "loading") {
+      return;
+    }
     let cancelled = false;
     setLoadError(null);
     Promise.all([fetchPreviews(reloadKey), fetchConfig()]).then(
@@ -63,15 +67,16 @@ export function Gallery({
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [reloadKey, authKey]);
 
   const filtered = useMemo(
     () => filterPreviews(previews ?? [], query),
     [previews, query],
   );
-  const canManage = !config.requiresAuth || Boolean(token);
+  const requiresAuth = config?.requiresAuth ?? false;
+  const canCreate = !requiresAuth || auth.isSignedIn;
   const hasQuery = query.trim().length > 0;
-  const createCommand = config.requiresAuth
+  const createCommand = requiresAuth
     ? HOSTED_CREATE_COMMAND
     : LOCAL_CREATE_COMMAND;
   const isLoading = previews === null && loadError === null;
@@ -84,7 +89,7 @@ export function Gallery({
         event.ctrlKey ||
         event.altKey ||
         dialogOpen ||
-        tokenDialogOpen
+        keysDialogOpen
       ) {
         return;
       }
@@ -101,7 +106,7 @@ export function Gallery({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialogOpen, tokenDialogOpen]);
+  }, [dialogOpen, keysDialogOpen]);
 
   async function handleDelete(preview: LabSummary) {
     const confirmed = window.confirm(
@@ -185,29 +190,54 @@ export function Gallery({
             /
           </span>
           <span className="hidden text-sm text-slate-500 sm:inline">
-            {config.requiresAuth
+            {requiresAuth
               ? "Hosted component workbench"
               : "Local component workbench"}
           </span>
           <div className="ml-auto flex items-center gap-2">
-            {config.requiresAuth ? (
-              <button
-                type="button"
-                onClick={() => setTokenDialogOpen(true)}
-                className="inline-flex h-11 items-center rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-              >
-                {token ? "Change token" : "Add token"}
-              </button>
-            ) : null}
-            {canManage ? (
-              <button
-                type="button"
-                onClick={() => setDialogOpen(true)}
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-              >
-                <PlusIcon />
-                New preview
-              </button>
+            {config !== null && auth.isLoaded ? (
+              requiresAuth ? (
+                auth.isSignedIn ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setKeysDialogOpen(true)}
+                      aria-label="Agent keys"
+                      className="inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    >
+                      <KeyIcon />
+                      <span className="hidden md:inline">Agent keys</span>
+                    </button>
+                    <UserButton showName />
+                    <button
+                      type="button"
+                      onClick={() => setDialogOpen(true)}
+                      className="inline-flex h-11 items-center gap-2 rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    >
+                      <PlusIcon />
+                      New preview
+                    </button>
+                  </>
+                ) : (
+                  <SignInButton mode="modal">
+                    <button
+                      type="button"
+                      className="inline-flex h-11 items-center rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    >
+                      Sign in
+                    </button>
+                  </SignInButton>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setDialogOpen(true)}
+                  className="inline-flex h-11 items-center gap-2 rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                >
+                  <PlusIcon />
+                  New preview
+                </button>
+              )
             ) : null}
           </div>
         </div>
@@ -225,8 +255,8 @@ export function Gallery({
               </span>
             </div>
             <p className="mt-1 text-sm text-slate-600">
-              {config.requiresAuth
-                ? "Publish components with the CLI or API and open them here instantly."
+              {requiresAuth
+                ? "Publish components with the CLI, API, or MCP and open them here instantly."
                 : "Edit a file in previews/ and it updates live."}
             </p>
           </div>
@@ -365,7 +395,16 @@ export function Gallery({
               from the command line. It appears here the moment it is saved.
             </p>
             <div className="mt-5 flex flex-col items-center gap-2 sm:flex-row">
-              {canManage ? (
+              {requiresAuth && !auth.isSignedIn ? (
+                <SignInButton mode="modal">
+                  <button
+                    type="button"
+                    className="inline-flex h-11 items-center rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  >
+                    Sign in
+                  </button>
+                </SignInButton>
+              ) : canCreate ? (
                 <button
                   type="button"
                   onClick={() => setDialogOpen(true)}
@@ -444,7 +483,7 @@ export function Gallery({
                       </div>
                     ) : null}
                   </div>
-                  {canManage ? (
+                  {!requiresAuth || preview.canManage ? (
                     <button
                       type="button"
                       onClick={() => handleDelete(preview)}
@@ -464,24 +503,7 @@ export function Gallery({
       </main>
 
       {dialogOpen ? <NewPreviewDialog onClose={closeDialog} /> : null}
-      {tokenDialogOpen ? (
-        <TokenDialog
-          hasToken={Boolean(token)}
-          onClose={closeTokenDialog}
-          onRemove={() => {
-            setWriteToken("");
-            setTokenState("");
-            setDeleteError(null);
-            setTokenDialogOpen(false);
-          }}
-          onSave={(value) => {
-            setWriteToken(value);
-            setTokenState(value);
-            setDeleteError(null);
-            setTokenDialogOpen(false);
-          }}
-        />
-      ) : null}
+      {keysDialogOpen ? <AgentKeysDialog onClose={closeKeysDialog} /> : null}
     </div>
   );
 }

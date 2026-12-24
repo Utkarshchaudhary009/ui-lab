@@ -22,6 +22,7 @@ export type PreviewSummary = {
   tags: string[];
   file: string;
   updatedAt?: string;
+  ownerId?: string;
 };
 
 export type PreviewRecord = {
@@ -32,6 +33,7 @@ export type PreviewRecord = {
   source: string;
   createdAt: string;
   updatedAt: string;
+  ownerId?: string;
 };
 
 export type PreviewMetadata = {
@@ -226,6 +228,9 @@ export function toSummary(record: PreviewRecord): PreviewSummary {
   };
   if (record.description) {
     summary.description = record.description;
+  }
+  if (record.ownerId) {
+    summary.ownerId = record.ownerId;
   }
   return summary;
 }

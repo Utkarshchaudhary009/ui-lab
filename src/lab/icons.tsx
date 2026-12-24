@@ -116,3 +116,12 @@ export function PlusIcon({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+export function KeyIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} aria-hidden="true" className={className}>
+      <circle cx="8" cy="15" r="4" />
+      <path d="m10.85 12.15 8.15-8.15M16 7l3 3M13 10l3 3" />
+    </svg>
+  );
+}

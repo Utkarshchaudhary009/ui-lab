@@ -155,7 +155,7 @@ async function remoteRequest<T>(
   if (!response.ok) {
     const message =
       response.status === 401
-        ? "Write token required. Set UI_LAB_TOKEN or pass --token."
+        ? "Agent key required. Set UI_LAB_TOKEN or pass --token (create one under Agent keys in the gallery)."
         : (payload.error ?? `Request failed (${response.status})`);
     throw new RemoteError(message, response.status);
   }

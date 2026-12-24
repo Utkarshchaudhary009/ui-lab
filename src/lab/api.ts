@@ -1,19 +1,24 @@
 import type { PreviewRecord, PreviewSummary } from "./core";
 
-export type LabPreview = PreviewRecord & {
+export type LabPreview = Omit<PreviewRecord, "ownerId"> & {
   file: string;
   url: string;
+  canManage: boolean;
 };
 
-export type LabSummary = PreviewSummary & {
+export type LabSummary = Omit<PreviewSummary, "ownerId"> & {
   url: string;
+  canManage: boolean;
 };
 
 export type LabConfig = {
   requiresAuth: boolean;
+  authProvider?: "clerk" | "none";
 };
 
-const TOKEN_KEY = "ui-lab-write-token";
+type TokenGetter = () => Promise<string | null> | string | null;
+
+let tokenGetter: TokenGetter | null = null;
 
 export class ApiError extends Error {
   status: number;
@@ -25,35 +30,24 @@ export class ApiError extends Error {
   }
 }
 
-export function getWriteToken(): string {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  try {
-    return window.localStorage.getItem(TOKEN_KEY) ?? "";
-  } catch {
-    return "";
-  }
+export function setAuthTokenGetter(getter: TokenGetter | null): void {
+  tokenGetter = getter;
 }
 
-export function setWriteToken(token: string): void {
-  if (typeof window === "undefined") {
-    return;
+async function resolveToken(): Promise<string> {
+  if (!tokenGetter) {
+    return "";
   }
   try {
-    if (token.trim()) {
-      window.localStorage.setItem(TOKEN_KEY, token.trim());
-    } else {
-      window.localStorage.removeItem(TOKEN_KEY);
-    }
+    return (await tokenGetter())?.trim() ?? "";
   } catch {
-    return;
+    return "";
   }
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  const token = getWriteToken();
+  const token = await resolveToken();
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
@@ -68,8 +62,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const message =
       response.status === 401
         ? token
-          ? "That write token was rejected. Update or remove it in the gallery header."
-          : "Write token required. Add your token in the gallery header."
+          ? "Your session expired. Sign in again and retry."
+          : "Sign in to create or change previews."
         : (data.error ?? `Request failed (${response.status})`);
     throw new ApiError(message, response.status);
   }
@@ -134,4 +128,33 @@ export async function deletePreview(id: string): Promise<LabSummary> {
     { method: "DELETE" },
   );
   return data.preview;
+}
+
+export type LabAgentKey = {
+  id: string;
+  name: string;
+  createdAt: string;
+};
+
+export async function fetchAgentKeys(cacheKey = 0): Promise<LabAgentKey[]> {
+  const query = cacheKey > 0 ? `?v=${cacheKey}` : "";
+  const data = await request<{ keys: LabAgentKey[] }>(`/api/lab/keys${query}`);
+  return data.keys;
+}
+
+export async function createAgentKey(
+  name: string,
+): Promise<{ key: LabAgentKey; token: string }> {
+  return request<{ key: LabAgentKey; token: string }>("/api/lab/keys", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function revokeAgentKey(id: string): Promise<LabAgentKey> {
+  const data = await request<{ key: LabAgentKey }>(
+    `/api/lab/keys/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+  return data.key;
 }

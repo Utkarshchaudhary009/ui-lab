@@ -7,6 +7,7 @@ import {
   toSummary,
 } from "../src/lab/core";
 import { handleLabApi } from "./api";
+import type { Authenticate, AuthUser } from "./auth";
 import type { PreviewStore } from "./github-store";
 
 function memoryStore(): PreviewStore {
@@ -48,6 +49,9 @@ function memoryStore(): PreviewStore {
       if (typeof input.description === "string" && input.description) {
         record.description = input.description;
       }
+      if (input.ownerId) {
+        record.ownerId = input.ownerId;
+      }
       records.set(id, record);
       return record;
     },
@@ -78,6 +82,10 @@ function memoryStore(): PreviewStore {
           next.description = String(input.description);
         }
       }
+      const ownerId = existing.ownerId ?? input.ownerId;
+      if (ownerId) {
+        next.ownerId = ownerId;
+      }
       records.set(id, next);
       return next;
     },
@@ -94,15 +102,31 @@ function memoryStore(): PreviewStore {
 }
 
 const ORIGIN = "https://lab.example.com";
-const TOKEN = "lab_secret";
+const USER_A = "user_alpha";
+const USER_B = "user_beta";
+
+const fakeAuth: Authenticate = async (
+  authorization,
+): Promise<AuthUser | null> => {
+  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (token === USER_A || token === USER_B) {
+    return { userId: token, tokenType: "session_token" };
+  }
+  return null;
+};
 
 async function api(
   store: PreviewStore,
   method: string,
   path: string,
-  options: { body?: unknown; authorization?: string; token?: string } = {},
+  options: {
+    body?: unknown;
+    authorization?: string;
+    authenticate?: Authenticate;
+  } = {},
 ) {
-  const token = "token" in options ? options.token : TOKEN;
+  const authenticate =
+    "authenticate" in options ? options.authenticate : fakeAuth;
   return handleLabApi(
     method,
     new URL(path, ORIGIN),
@@ -110,22 +134,26 @@ async function api(
     options.authorization,
     {
       store,
-      writeToken: token,
+      authenticate,
       origin: `${ORIGIN}/`,
     },
   );
 }
 
+const as = (userId: string) => ({ authorization: `Bearer ${userId}` });
+
 describe("handleLabApi", () => {
-  test("config reports whether writes need a token", async () => {
+  test("config reports the auth provider", async () => {
     const store = memoryStore();
     expect(await api(store, "GET", "/api/lab/config")).toEqual({
       status: 200,
-      body: { requiresAuth: true },
+      body: { requiresAuth: true, authProvider: "clerk" },
     });
-    expect(await api(store, "GET", "/api/lab/config", { token: "" })).toEqual({
+    expect(
+      await api(store, "GET", "/api/lab/config", { authenticate: undefined }),
+    ).toEqual({
       status: 200,
-      body: { requiresAuth: false },
+      body: { requiresAuth: false, authProvider: "none" },
     });
     expect(await api(store, "POST", "/api/lab/config")).toEqual({
       status: 405,
@@ -133,7 +161,7 @@ describe("handleLabApi", () => {
     });
   });
 
-  test("requires the write token for mutations", async () => {
+  test("requires sign-in for mutations", async () => {
     const store = memoryStore();
     expect(
       await api(store, "POST", "/api/lab/previews", {
@@ -141,26 +169,28 @@ describe("handleLabApi", () => {
       }),
     ).toEqual({
       status: 401,
-      body: { error: "Write token required" },
+      body: { error: "Sign in required" },
     });
     expect(
       await api(store, "POST", "/api/lab/previews", {
         body: { title: "Hero" },
         authorization: "Bearer wrong",
       }),
-    ).toEqual({ status: 401, body: { error: "Write token required" } });
+    ).toEqual({ status: 401, body: { error: "Sign in required" } });
 
-    const openStore = memoryStore();
-    const open = await api(openStore, "POST", "/api/lab/previews", {
-      token: "",
-      body: { title: "Open" },
+    const created = await api(store, "POST", "/api/lab/previews", {
+      ...as(USER_A),
+      body: { title: "Hero" },
     });
-    expect(open.status).toBe(201);
+    expect(created.status).toBe(201);
+    expect(
+      (created.body as { preview: Record<string, unknown> }).preview.ownerId,
+    ).toBeUndefined();
   });
 
-  test("handles full CRUD with URLs and file paths", async () => {
+  test("handles full CRUD with URLs, ownership, and file paths", async () => {
     const store = memoryStore();
-    const auth = { authorization: `Bearer ${TOKEN}` };
+    const auth = as(USER_A);
 
     const created = await api(store, "POST", "/api/lab/previews", {
       ...auth,
@@ -181,7 +211,9 @@ describe("handleLabApi", () => {
       tags: ["landing", "hero"],
       file: "previews/hero-banner.tsx",
       url: `${ORIGIN}/p/hero-banner`,
+      canManage: true,
     });
+    expect(record.ownerId).toBeUndefined();
 
     expect(
       await api(store, "POST", "/api/lab/previews", {
@@ -193,7 +225,7 @@ describe("handleLabApi", () => {
       body: { error: "Preview already exists: hero-banner" },
     });
 
-    const listed = await api(store, "GET", "/api/lab/previews");
+    const listed = await api(store, "GET", "/api/lab/previews", auth);
     expect(listed.status).toBe(200);
     expect(listed.body).toEqual({
       previews: [
@@ -205,8 +237,18 @@ describe("handleLabApi", () => {
           file: "previews/hero-banner.tsx",
           updatedAt: (record as { updatedAt: string }).updatedAt,
           url: `${ORIGIN}/p/hero-banner`,
+          canManage: true,
         },
       ],
+    });
+
+    expect(await api(store, "GET", "/api/lab/previews")).toEqual({
+      status: 200,
+      body: { previews: [] },
+    });
+    expect(await api(store, "GET", "/api/lab/previews", as(USER_B))).toEqual({
+      status: 200,
+      body: { previews: [] },
     });
 
     const fetched = await api(store, "GET", "/api/lab/previews/hero-banner");
@@ -214,12 +256,31 @@ describe("handleLabApi", () => {
     expect(
       (fetched.body as { preview: { source: string } }).preview.source,
     ).toBe("export default () => <h1>Hi</h1>;");
+    expect(
+      (fetched.body as { preview: { canManage: boolean } }).preview.canManage,
+    ).toBe(false);
 
     expect(
       await api(store, "PUT", "/api/lab/previews/hero-banner", {
         body: { title: "Nope" },
       }),
-    ).toEqual({ status: 401, body: { error: "Write token required" } });
+    ).toEqual({ status: 401, body: { error: "Sign in required" } });
+
+    expect(
+      await api(store, "PUT", "/api/lab/previews/hero-banner", {
+        ...as(USER_B),
+        body: { title: "Hijack" },
+      }),
+    ).toEqual({
+      status: 403,
+      body: { error: "You can only change previews you own" },
+    });
+    expect(
+      await api(store, "DELETE", "/api/lab/previews/hero-banner", as(USER_B)),
+    ).toEqual({
+      status: 403,
+      body: { error: "You can only change previews you own" },
+    });
 
     const updated = await api(store, "PUT", "/api/lab/previews/hero-banner", {
       ...auth,
@@ -232,6 +293,7 @@ describe("handleLabApi", () => {
         title: "Hero v2",
         tags: ["landing"],
         url: `${ORIGIN}/p/hero-banner`,
+        canManage: true,
       },
     });
     expect(
@@ -268,9 +330,58 @@ describe("handleLabApi", () => {
     });
   });
 
+  test("keeps public samples visible and claims them on edit", async () => {
+    const store = memoryStore();
+    await store.create({ title: "Sample card" });
+    await store.create({ title: "Private card", ownerId: USER_A });
+
+    expect(await api(store, "GET", "/api/lab/previews")).toEqual({
+      status: 200,
+      body: {
+        previews: [
+          {
+            id: "sample-card",
+            title: "Sample card",
+            tags: [],
+            file: "previews/sample-card.tsx",
+            updatedAt: expect.any(String),
+            url: `${ORIGIN}/p/sample-card`,
+            canManage: false,
+          },
+        ],
+      },
+    });
+
+    const asBeta = await api(store, "GET", "/api/lab/previews", as(USER_B));
+    expect(asBeta.status).toBe(200);
+    expect(
+      (asBeta.body as { previews: Array<{ id: string; canManage: boolean }> })
+        .previews,
+    ).toEqual([
+      expect.objectContaining({ id: "sample-card", canManage: true }),
+    ]);
+
+    const claimed = await api(store, "PUT", "/api/lab/previews/sample-card", {
+      ...as(USER_B),
+      body: { title: "Beta card" },
+    });
+    expect(claimed.status).toBe(200);
+    expect(
+      (claimed.body as { preview: { canManage: boolean } }).preview.canManage,
+    ).toBe(true);
+
+    expect(
+      await api(store, "DELETE", "/api/lab/previews/sample-card", as(USER_A)),
+    ).toEqual({
+      status: 403,
+      body: { error: "You can only change previews you own" },
+    });
+    expect((await store.get("sample-card")).ownerId).toBe(USER_B);
+  });
+
   test("validates requests and returns route errors", async () => {
     const store = memoryStore();
-    const auth = { authorization: `Bearer ${TOKEN}` };
+    const auth = as(USER_A);
     expect(await api(store, "GET", "/api/lab/previews/Bad_ID")).toEqual({
       status: 400,
       body: { error: 'Invalid preview id: "Bad_ID"' },

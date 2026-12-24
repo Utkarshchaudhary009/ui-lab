@@ -4,6 +4,7 @@ import {
   type PreviewSummary,
   validateId,
 } from "../src/lab/core.js";
+import type { Authenticate, AuthUser } from "./auth.js";
 import type { CreateInput, PreviewStore, UpdateInput } from "./github-store.js";
 
 export type ApiResponse = {
@@ -13,28 +14,54 @@ export type ApiResponse = {
 
 export type ApiDeps = {
   store: PreviewStore;
-  writeToken?: string;
+  authenticate?: Authenticate;
   origin: string;
 };
 
-type RecordWithUrl = PreviewRecord & { file: string; url: string };
-type SummaryWithUrl = PreviewSummary & { url: string };
+type RecordWithUrl = Omit<PreviewRecord, "ownerId"> & {
+  file: string;
+  url: string;
+  canManage: boolean;
+};
+type SummaryWithUrl = Omit<PreviewSummary, "ownerId"> & {
+  url: string;
+  canManage: boolean;
+};
 
-function withRecordUrl(record: PreviewRecord, origin: string): RecordWithUrl {
+function canManageRecord(
+  record: { ownerId?: string },
+  user: AuthUser | null,
+): boolean {
+  if (!user) {
+    return false;
+  }
+  return !record.ownerId || record.ownerId === user.userId;
+}
+
+function withRecordUrl(
+  record: PreviewRecord,
+  origin: string,
+  user: AuthUser | null,
+): RecordWithUrl {
+  const { ownerId, ...rest } = record;
   return {
-    ...record,
+    ...rest,
     file: `previews/${record.id}.tsx`,
     url: `${origin}/p/${encodeURIComponent(record.id)}`,
+    canManage: canManageRecord({ ownerId }, user),
   };
 }
 
 function withSummaryUrl(
   summary: PreviewSummary,
   origin: string,
+  user: AuthUser | null,
 ): SummaryWithUrl {
+  const { ownerId, ...rest } = summary;
   return {
-    ...summary,
+    ...rest,
     url: `${origin}/p/${encodeURIComponent(summary.id)}`,
+    canManage: canManageRecord({ ownerId }, user),
   };
 }
 
@@ -46,16 +73,6 @@ function parseBodyObject(body: unknown): Record<string, unknown> {
     throw new LabError("Request body must be a JSON object", 400);
   }
   return body as Record<string, unknown>;
-}
-
-function unauthorized(
-  deps: ApiDeps,
-  authorization: string | undefined,
-): boolean {
-  if (!deps.writeToken) {
-    return false;
-  }
-  return authorization !== `Bearer ${deps.writeToken}`;
 }
 
 function pickCreateInput(body: Record<string, unknown>): CreateInput {
@@ -88,50 +105,74 @@ export async function handleLabApi(
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
   try {
+    const user = deps.authenticate
+      ? await deps.authenticate(authorization)
+      : null;
+
+    function requireUser(): AuthUser {
+      if (!user) {
+        throw new LabError("Sign in required", 401);
+      }
+      return user;
+    }
+
+    function assertCanManage(record: PreviewRecord): void {
+      if (record.ownerId && record.ownerId !== user?.userId) {
+        throw new LabError("You can only change previews you own", 403);
+      }
+    }
+
     if (pathname === "/api/lab/config") {
       if (method !== "GET") {
         throw new LabError("Method not allowed", 405);
       }
       return {
         status: 200,
-        body: { requiresAuth: Boolean(deps.writeToken) },
+        body: {
+          requiresAuth: Boolean(deps.authenticate),
+          authProvider: deps.authenticate ? "clerk" : "none",
+        },
       };
     }
 
     if (pathname === "/api/lab/previews") {
       if (method === "GET") {
         const previews = await deps.store.list();
+        const visible = previews.filter((item) =>
+          user ? !item.ownerId || item.ownerId === user.userId : !item.ownerId,
+        );
         return {
           status: 200,
           body: {
-            previews: previews.map((item) => withSummaryUrl(item, origin)),
+            previews: visible.map((item) => withSummaryUrl(item, origin, user)),
           },
         };
       }
       if (method === "POST") {
-        if (unauthorized(deps, authorization)) {
-          throw new LabError("Write token required", 401);
-        }
+        const currentUser = requireUser();
         const input = pickCreateInput(parseBodyObject(body));
-        const record = await deps.store.create(input);
+        const record = await deps.store.create({
+          ...input,
+          ownerId: currentUser.userId,
+        });
         return {
           status: 201,
-          body: { preview: withRecordUrl(record, origin) },
+          body: { preview: withRecordUrl(record, origin, currentUser) },
         };
       }
       if (method === "DELETE") {
-        if (unauthorized(deps, authorization)) {
-          throw new LabError("Write token required", 401);
-        }
+        const currentUser = requireUser();
         const id = url.searchParams.get("id");
         if (!id) {
           throw new LabError("Preview id is required", 400);
         }
         validateId(id);
+        const existing = await deps.store.get(id);
+        assertCanManage(existing);
         const removed = await deps.store.remove(id);
         return {
           status: 200,
-          body: { preview: withSummaryUrl(removed, origin) },
+          body: { preview: withSummaryUrl(removed, origin, currentUser) },
         };
       }
       throw new LabError("Method not allowed", 405);
@@ -153,28 +194,31 @@ export async function handleLabApi(
       const record = await deps.store.get(id);
       return {
         status: 200,
-        body: { preview: withRecordUrl(record, origin) },
+        body: { preview: withRecordUrl(record, origin, user) },
       };
     }
     if (method === "PUT" || method === "PATCH") {
-      if (unauthorized(deps, authorization)) {
-        throw new LabError("Write token required", 401);
-      }
+      const currentUser = requireUser();
+      const existing = await deps.store.get(id);
+      assertCanManage(existing);
       const input = pickUpdateInput(parseBodyObject(body));
-      const record = await deps.store.update(id, input);
+      const record = await deps.store.update(id, {
+        ...input,
+        ownerId: currentUser.userId,
+      });
       return {
         status: 200,
-        body: { preview: withRecordUrl(record, origin) },
+        body: { preview: withRecordUrl(record, origin, currentUser) },
       };
     }
     if (method === "DELETE") {
-      if (unauthorized(deps, authorization)) {
-        throw new LabError("Write token required", 401);
-      }
+      const currentUser = requireUser();
+      const existing = await deps.store.get(id);
+      assertCanManage(existing);
       const removed = await deps.store.remove(id);
       return {
         status: 200,
-        body: { preview: withSummaryUrl(removed, origin) },
+        body: { preview: withSummaryUrl(removed, origin, currentUser) },
       };
     }
     throw new LabError("Method not allowed", 405);

@@ -8,8 +8,10 @@ A preview is one TSX source with a default-exported React component and optional
 ## Workflow
 
 1. Local dev: `bun run dev` (port 5173) and edit `previews/<id>.tsx`; it hot-reloads.
-2. Hosted: set `UI_LAB_URL` and `UI_LAB_TOKEN` (see `.env.local`), then
-   `bun run lab publish ./component.tsx --title "Name" --tags a,b`.
+2. Hosted: create an agent key in the hosted gallery (**Sign in** → **Agent keys**), set
+   `UI_LAB_URL` and `UI_LAB_TOKEN`, then
+   `bun run lab publish ./component.tsx --title "Name" --tags a,b`. Agent keys are per-user Clerk
+   machine tokens checked against MongoDB on each request, so revocation is immediate.
 3. Share the printed URL: `<lab-host>/p/<id>`; standalone embed: `<lab-host>/embed/<id>`.
 4. Read back with `bun run lab get <id>`; clean up old experiments with `bun run lab rm <id>`.
 
@@ -23,12 +25,19 @@ A preview is one TSX source with a default-exported React component and optional
 ## Architecture
 
 - `src/lab/` client: gallery, preview page, runtime TSX compiler (`runtime.ts`), API client.
-- `server/`: preview core validation, MongoDB store (`previews` collection in the `ui-lab`
-  database), GitHub fallback store (`lab.json` on `lab-data` branch), API handler. `api/lab/*` are
-  Vercel Functions; `vite.config.ts` serves the same API locally.
+- `server/`: preview core validation, MongoDB store (`previews` and `agent_keys` collections in the
+  `ui-lab` database), GitHub fallback store (`lab.json` on `lab-data` branch), Clerk auth
+  (`auth.ts`), agent keys (`agent-keys.ts`), REST handler (`api.ts`), MCP handler (`mcp.ts`), and
+  discovery documents (`discovery.ts`). `api/lab/*`, `api/mcp.ts`, and `api/discovery.ts` are Vercel
+  Functions; `vite.config.ts` serves the same lab API locally.
 - Hosted data lives in MongoDB Atlas: `MONGODB_URI`, optional `LAB_MONGODB_DB` (default `ui-lab`);
   if `MONGODB_URI` is unset it falls back to `LAB_GITHUB_REPO`, `LAB_GITHUB_TOKEN`,
-  `LAB_DATA_BRANCH`, `LAB_DATA_PATH`. Writes require `LAB_WRITE_TOKEN` (Bearer).
+  `LAB_DATA_BRANCH`, `LAB_DATA_PATH`. Auth uses `CLERK_SECRET_KEY` and
+  `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`. Unauthenticated reads are public; mutations need a Clerk
+  session or an agent key as `Authorization: Bearer <key>`.
+- Agent surfaces: `POST /api/mcp` (Streamable HTTP, tools for preview CRUD + open), `GET
+  /openapi.json`, `GET /.well-known/poppy.json`, `GET /.well-known/mcp/server-card.json`, and
+  protected-resource metadata under `/.well-known/oauth-protected-resource`.
 - Preview source is not the app. Never import from `previews/` in `src/`.
 
 ## Rules

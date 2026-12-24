@@ -1,0 +1,328 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import { type ApiResponse, handleLabApi } from "./api.js";
+import type {
+  Authenticate,
+  AuthenticateForResource,
+  AuthUser,
+} from "./auth.js";
+import type { PreviewStore } from "./github-store.js";
+
+const SERVER_INSTRUCTIONS =
+  "UI Lab publishes throwaway React UI previews and returns live URLs. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. To publish, call publish_preview, then reply to the user with the returned url (and embedUrl when they want it standalone). Use update_preview with the same id to revise, list_previews to see your previews, and delete_preview to clean up experiments.";
+
+type ToolResult = {
+  content: Array<{ type: "text"; text: string }>;
+  isError?: boolean;
+};
+
+function okResult(body: unknown): ToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(body, null, 2) }],
+  };
+}
+
+function errorResult(response: ApiResponse): ToolResult {
+  const body = response.body as { error?: unknown } | null | undefined;
+  const message =
+    typeof body?.error === "string"
+      ? body.error
+      : `UI Lab request failed (${response.status})`;
+  return {
+    isError: true,
+    content: [{ type: "text", text: message }],
+  };
+}
+
+function resultFor(response: ApiResponse): ToolResult {
+  if (response.status >= 400) {
+    return errorResult(response);
+  }
+  return okResult(response.body);
+}
+
+export type LabMcpDeps = {
+  store: PreviewStore;
+  origin: string;
+  user: AuthUser;
+};
+
+export function createLabMcpServer(deps: LabMcpDeps): McpServer {
+  const origin = deps.origin.replace(/\/+$/, "");
+  const authenticate: Authenticate = async () => deps.user;
+  const server = new McpServer(
+    { name: "ui-lab", version: "1.0.0" },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
+
+  async function callApi(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<ApiResponse> {
+    return handleLabApi(method, new URL(path, origin), body, undefined, {
+      store: deps.store,
+      authenticate,
+      origin,
+    });
+  }
+
+  server.registerTool(
+    "list_previews",
+    {
+      title: "List previews",
+      description:
+        "List previews visible to you (your previews and public samples), with ids, titles, tags, and live URLs.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => resultFor(await callApi("GET", "/api/lab/previews")),
+  );
+
+  server.registerTool(
+    "get_preview",
+    {
+      title: "Get preview",
+      description:
+        "Read one preview by id, including its full TSX source and live URLs.",
+      inputSchema: { id: z.string().min(1).describe("Preview id") },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id }) =>
+      resultFor(
+        await callApi("GET", `/api/lab/previews/${encodeURIComponent(id)}`),
+      ),
+  );
+
+  server.registerTool(
+    "publish_preview",
+    {
+      title: "Publish preview",
+      description:
+        "Create a preview or update it when `id` matches an existing preview. Provide TSX source default-exporting a React component. Returns the preview with `url` (view) and `file`; reply to the user with that URL.",
+      inputSchema: {
+        source: z
+          .string()
+          .min(1)
+          .describe(
+            "TSX source with a default-exported React component; may include export const meta = { title, description, tags }",
+          ),
+        id: z
+          .string()
+          .optional()
+          .describe(
+            "Optional stable id. If it exists, the preview is updated; otherwise it is created with this id.",
+          ),
+        title: z.string().optional().describe("Human title"),
+        description: z.string().optional().describe("Short description"),
+        tags: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe("Tags as an array or comma-separated string"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      const id = args.id?.trim();
+      const payload = {
+        source: args.source,
+        title: args.title,
+        description: args.description,
+        tags: args.tags,
+        id: id || undefined,
+      };
+      if (id) {
+        const updated = await callApi(
+          "PUT",
+          `/api/lab/previews/${encodeURIComponent(id)}`,
+          payload,
+        );
+        if (updated.status !== 404) {
+          return resultFor(updated);
+        }
+      }
+      return resultFor(await callApi("POST", "/api/lab/previews", payload));
+    },
+  );
+
+  server.registerTool(
+    "update_preview",
+    {
+      title: "Update preview",
+      description:
+        "Update fields of an existing preview you own. Omitted fields stay unchanged; pass an empty description to clear it.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        tags: z.union([z.string(), z.array(z.string())]).optional(),
+        source: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ id, ...rest }) =>
+      resultFor(
+        await callApi(
+          "PUT",
+          `/api/lab/previews/${encodeURIComponent(id)}`,
+          rest,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "delete_preview",
+    {
+      title: "Delete preview",
+      description: "Delete a preview you own by id.",
+      inputSchema: { id: z.string().min(1).describe("Preview id") },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ id }) =>
+      resultFor(
+        await callApi("DELETE", `/api/lab/previews/${encodeURIComponent(id)}`),
+      ),
+  );
+
+  server.registerTool(
+    "open_preview",
+    {
+      title: "Open preview",
+      description:
+        "Resolve the shareable view URL and standalone embed URL for an existing preview.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        mode: z
+          .enum(["view", "embed"])
+          .optional()
+          .describe("Preferred URL: view (default) or embed"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id, mode }) => {
+      const response = await callApi(
+        "GET",
+        `/api/lab/previews/${encodeURIComponent(id)}`,
+      );
+      if (response.status >= 400) {
+        return errorResult(response);
+      }
+      const preview = (
+        response.body as {
+          preview: { id: string; title: string; url: string };
+        }
+      ).preview;
+      const embedUrl = `${origin}/embed/${encodeURIComponent(preview.id)}`;
+      const openUrl = mode === "embed" ? embedUrl : preview.url;
+      return okResult({
+        id: preview.id,
+        title: preview.title,
+        openUrl,
+        url: preview.url,
+        embedUrl,
+      });
+    },
+  );
+
+  return server;
+}
+
+export type ServeMcpDeps = {
+  store: PreviewStore;
+  authenticateForResource: AuthenticateForResource;
+  origin: string;
+  body?: unknown;
+};
+
+function sendUnauthorized(res: ServerResponse, origin: string): void {
+  res.statusCode = 401;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader(
+    "WWW-Authenticate",
+    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"`,
+  );
+  res.end(
+    JSON.stringify({
+      error:
+        "Agent key required. Create one in the UI Lab gallery under Agent keys and send it as Authorization: Bearer <key>.",
+    }),
+  );
+}
+
+export async function serveMcpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ServeMcpDeps,
+): Promise<void> {
+  const origin = deps.origin.replace(/\/+$/, "");
+  const authorization =
+    typeof req.headers.authorization === "string"
+      ? req.headers.authorization
+      : undefined;
+  let user: AuthUser | null = null;
+  try {
+    user = await deps.authenticateForResource(
+      authorization,
+      `${origin}/api/mcp`,
+    );
+  } catch {
+    user = null;
+  }
+  if (!user) {
+    sendUnauthorized(res, origin);
+    return;
+  }
+
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+  );
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    "Mcp-Session-Id, MCP-Protocol-Version",
+  );
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+
+  const server = createLabMcpServer({ store: deps.store, origin, user });
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+  await server.connect(transport);
+  try {
+    await transport.handleRequest(req, res, deps.body);
+  } catch (error) {
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(
+        JSON.stringify({
+          error:
+            error instanceof Error ? error.message : "Unexpected MCP error",
+        }),
+      );
+    }
+  } finally {
+    await server.close().catch(() => undefined);
+  }
+}

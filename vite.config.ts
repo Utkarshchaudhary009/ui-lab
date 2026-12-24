@@ -45,6 +45,7 @@ function recordWithUrl(record: PreviewRecord, origin: string) {
     ...record,
     file: `previews/${record.id}.tsx`,
     url: `${origin}/p/${encodeURIComponent(record.id)}`,
+    canManage: true,
   };
 }
 
@@ -52,6 +53,7 @@ function summaryWithUrl(summary: PreviewSummary, origin: string) {
   return {
     ...summary,
     url: `${origin}/p/${encodeURIComponent(summary.id)}`,
+    canManage: true,
   };
 }
 
@@ -78,7 +80,10 @@ function labApi(): Plugin {
             return;
           }
           if (pathname === "/api/lab/config") {
-            sendJson(res, 200, { requiresAuth: false });
+            sendJson(res, 200, {
+              requiresAuth: false,
+              authProvider: "none",
+            });
             return;
           }
           if (pathname === "/api/lab/previews") {
@@ -157,6 +162,7 @@ function labApi(): Plugin {
 }
 
 export default defineConfig({
+  envPrefix: ["VITE_", "NEXT_PUBLIC_"],
   plugins: [react(), tailwindcss(), labApi()],
   server: {
     port: 5173,

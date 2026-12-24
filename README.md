@@ -48,13 +48,16 @@ publishing is instant and does not trigger a redeploy. Each preview gets a stabl
 - View: `https://<lab-host>/p/<id>`
 - Standalone embed: `https://<lab-host>/embed/<id>`
 
-Set your lab URL and write token (use the values from the deployed project; the local checkout keeps
-yours in `.env.local`):
+Set your lab URL and an agent key:
 
 ```bash
 export UI_LAB_URL=https://ui-lab-psi.vercel.app
 export UI_LAB_TOKEN=lab_...
 ```
+
+Sign in to the hosted lab in a browser, click **Agent keys**, and create a key. The token is shown
+once; copy it to `UI_LAB_TOKEN` (or pass `--token`). Keys act as your user, can be shared with an
+agent, and stop working as soon as you revoke them.')
 
 Publish or update a component file:
 
@@ -106,16 +109,22 @@ bun run lab rm hero-section
 ## HTTP API
 
 Replace `<lab-host>` and set `UI_LAB_TOKEN` for mutations. Reads are public; writes need
-`Authorization: Bearer $UI_LAB_TOKEN`. All responses are JSON.
+`Authorization: Bearer $UI_LAB_TOKEN` (an agent key from **Agent keys**, or a signed-in Clerk
+session token). Previews you create are owned by your account; previews without an owner are public
+and can be claimed by signing in and editing them. All responses are JSON; errors are `{ "error": ... }`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/lab/config` | `{ "requiresAuth": true }` |
-| `GET` | `/api/lab/previews` | `{ "previews": [{ id, title, description?, tags, file, updatedAt, url }] }` |
+| `GET` | `/api/lab/config` | `{ "requiresAuth": true, "authProvider": "clerk" }` |
+| `GET` | `/api/lab/previews` | `{ "previews": [{ id, title, description?, tags, file, updatedAt, url, canManage }] }` |
 | `POST` | `/api/lab/previews` | Create; body `{ title?, description?, tags?, source?, id? }` |
 | `GET` | `/api/lab/previews/:id` | `{ "preview": { ..., source, url } }` |
 | `PUT` | `/api/lab/previews/:id` | Update any of `{ title, description, tags, source }`; `description: ""` clears |
 | `DELETE` | `/api/lab/previews/:id` | Delete |
+| `GET` | `/api/lab/keys` | List your agent keys (browser session only) |
+| `POST` | `/api/lab/keys` | Create an agent key; `{ name? }` → `{ key, token }` (token shown once) |
+| `DELETE` | `/api/lab/keys/:id` | Revoke an agent key (browser session only) |
+| `POST` | `/api/mcp` | Streamable HTTP MCP endpoint (Bearer agent key) |
 
 ```bash
 # Publish a component and get its URL
@@ -137,6 +146,21 @@ curl -fsS -X DELETE "$UI_LAB_URL/api/lab/previews/pricing-card" \
   -H "Authorization: Bearer $UI_LAB_TOKEN"
 ```
 
+## MCP, OpenAPI, and discovery
+
+Agents can discover UI Lab from the hosted origin:
+
+- `GET /openapi.json`: OpenAPI 3.1 spec for previews, keys, and MCP.
+- `GET /.well-known/poppy.json`: Poppy discovery document.
+- `GET /.well-known/mcp/server-card.json`: MCP server card.
+- `GET /.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-protected-resource/api/mcp`: protected-resource metadata.
+
+The MCP endpoint is `POST <lab-host>/api/mcp` using Streamable HTTP. Authenticate with an agent key:
+`Authorization: Bearer $UI_LAB_TOKEN`. Tools: `list_previews`, `get_preview`, `publish_preview`
+(creates, or updates when `id` exists), `update_preview`, `delete_preview`, and `open_preview`.
+`open_preview` returns the preview and embed URLs without opening a browser.
+
 ## How it works
 
 - **Vite 8 + React 19 + Tailwind 4** for local dev; the production build is hosted on Vercel.
@@ -146,17 +170,23 @@ curl -fsS -X DELETE "$UI_LAB_URL/api/lab/previews/pricing-card" \
 - **Isolated iframes**: previews render in same-origin iframes so Tailwind breakpoints (`sm:`, `md:`,
   `lg:`) react to the chosen viewport, not the browser window.
 - **Viewport switcher**: Mobile (390px), Tablet (768px), Desktop (1280px), and Full width.
-- **Hosted storage**: `server/mongo-store.ts` keeps previews in the `previews` collection of the
-  `ui-lab` database in MongoDB Atlas via `MONGODB_URI`; `api/lab/*` exposes CRUD with bearer-token
-  auth via `LAB_WRITE_TOKEN`. If `MONGODB_URI` is unset, `server/github-store.ts` falls back to
-  `lab.json` on the `lab-data` branch of `LAB_GITHUB_REPO`.
+- **Auth**: Clerk (`@clerk/react` in the browser, `@clerk/backend` on the server) signs users in.
+  Previews store an `ownerId` (Clerk user id) and only the owner can change or delete them. Agent keys
+  are per-user Clerk machine tokens recorded in MongoDB; UI Lab checks the MongoDB allowlist on every
+  request so revoking a key takes effect immediately. Browser API calls send the Clerk session token;
+  agents send an agent key as `Authorization: Bearer <key>`.
+- **Hosted storage**: `server/mongo-store.ts` keeps previews in the `previews` collection and agent
+  keys in `agent_keys`, both in the `ui-lab` database in MongoDB Atlas via `MONGODB_URI`. If
+  `MONGODB_URI` is unset, `server/github-store.ts` falls back to `lab.json` on the `lab-data` branch
+  of `LAB_GITHUB_REPO` (agent keys are unavailable without MongoDB).
 - **Env**: `MONGODB_URI` (injected by the Vercel MongoDB Atlas integration), optional
-  `LAB_MONGODB_DB` (default `ui-lab`), `LAB_WRITE_TOKEN`; GitHub fallback uses `LAB_GITHUB_REPO`,
-  `LAB_GITHUB_TOKEN`, optional `LAB_DATA_BRANCH` (default `lab-data`) and `LAB_DATA_PATH` (default
-  `lab.json`). Vercel deploys are disabled for the `lab-data` branch in `vercel.json`.
-- **Browser editing**: on the hosted lab, click **Add token** and paste `UI_LAB_TOKEN` to create and
-  delete previews from the gallery. Use **Change token** to replace or remove a rejected token; the
-  token stays in that browser's localStorage.
+  `LAB_MONGODB_DB` (default `ui-lab`), `CLERK_SECRET_KEY`,
+  `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`; GitHub fallback uses `LAB_GITHUB_REPO`, `LAB_GITHUB_TOKEN`,
+  optional `LAB_DATA_BRANCH` (default `lab-data`) and `LAB_DATA_PATH` (default `lab.json`). Vercel
+  deploys are disabled for the `lab-data` branch in `vercel.json`.
+- **Browser editing**: sign in with Clerk in the gallery to create, edit, and delete your previews.
+  Open **Agent keys** to create or revoke keys for CLI and MCP use. Embed and preview URLs stay
+  readable without signing in.
 
 ## Scripts
 

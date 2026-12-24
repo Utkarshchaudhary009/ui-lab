@@ -4,10 +4,10 @@ import {
   deletePreview,
   fetchConfig,
   fetchPreview,
-  getWriteToken,
   type LabConfig,
   type LabPreview,
 } from "./api";
+import { useLabAuth } from "./auth";
 import { CopyCommand } from "./copy-command";
 import {
   ArrowLeftIcon,
@@ -36,6 +36,7 @@ const VIEWPORTS = [
 }>;
 
 export function PreviewPage({ id }: { id: string }) {
+  const auth = useLabAuth();
   const [preview, setPreview] = useState<LabPreview | null>(null);
   const [config, setConfig] = useState<LabConfig>({ requiresAuth: false });
   const [status, setStatus] = useState<
@@ -46,8 +47,12 @@ export function PreviewPage({ id }: { id: string }) {
   const [loaded, setLoaded] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const authKey = auth.isLoaded ? (auth.userId ?? "anon") : "loading";
 
   useEffect(() => {
+    if (authKey === "loading") {
+      return;
+    }
     let cancelled = false;
     setStatus("loading");
     setLoadError(null);
@@ -78,7 +83,7 @@ export function PreviewPage({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, authKey]);
 
   if (status === "loading") {
     return (
@@ -120,7 +125,7 @@ export function PreviewPage({ id }: { id: string }) {
 
   const active =
     VIEWPORTS.find((item) => item.key === viewport) ?? VIEWPORTS[3];
-  const canManage = !config.requiresAuth || Boolean(getWriteToken());
+  const canManage = !config.requiresAuth || preview.canManage;
 
   async function handleDelete() {
     if (!preview) {

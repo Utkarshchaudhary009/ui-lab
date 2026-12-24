@@ -1,7 +1,20 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createClerkClient } from "@clerk/backend";
 import { LabError } from "../src/lab/core.js";
+import {
+  allowlistedAuthenticate,
+  allowlistedAuthenticateForResource,
+  createAgentKeyService,
+  createClerkAgentKeyMachines,
+  createMemoryAgentKeyStore,
+  createMongoAgentKeyStore,
+  handleAgentKeysApi,
+} from "./agent-keys.js";
 import { handleLabApi } from "./api.js";
+import { createClerkAuth } from "./auth.js";
+import { discoveryKindForPath, serveDiscoveryRequest } from "./discovery.js";
 import { createGitHubStore } from "./github-store.js";
+import { serveMcpRequest } from "./mcp.js";
 import { createMongoStore } from "./mongo-store.js";
 
 const MAX_BODY_BYTES = 300_000;
@@ -41,6 +54,26 @@ function storeFromEnv() {
     token: process.env.LAB_GITHUB_TOKEN,
     branch: process.env.LAB_DATA_BRANCH || "lab-data",
     path: process.env.LAB_DATA_PATH || "lab.json",
+  });
+}
+
+function agentKeyServiceFromEnv() {
+  const mongoUri = process.env.MONGODB_URI;
+  if (!mongoUri) {
+    throw new LabError("MONGODB_URI must be configured for agent keys", 500);
+  }
+  const secretKey = process.env.CLERK_SECRET_KEY;
+  if (!secretKey) {
+    throw new LabError("Clerk is not configured", 500);
+  }
+  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+  const clerk = createClerkClient({ secretKey, publishableKey });
+  return createAgentKeyService({
+    store: createMongoAgentKeyStore({
+      uri: mongoUri,
+      dbName: process.env.LAB_MONGODB_DB || "ui-lab",
+    }),
+    machines: createClerkAgentKeyMachines(clerk, publishableKey),
   });
 }
 
@@ -109,25 +142,63 @@ export async function serveLabRequest(
     return;
   }
   const origin = originFromRequest(req);
+  const url = new URL(req.url ?? "/", origin);
+  if (discoveryKindForPath(url.pathname)) {
+    await serveDiscoveryRequest(req, res);
+    return;
+  }
   try {
-    const url = new URL(req.url ?? "/", origin);
     const body =
       method === "POST" || method === "PUT" || method === "PATCH"
         ? await readBody(req)
         : undefined;
-    const result = await handleLabApi(
-      method,
-      url,
-      body,
+    const auth = createClerkAuth({
+      secretKey: process.env.CLERK_SECRET_KEY,
+      publishableKey: process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+      origin,
+    });
+    const mongoUri = process.env.MONGODB_URI;
+    const agentKeyStore = mongoUri
+      ? createMongoAgentKeyStore({
+          uri: mongoUri,
+          dbName: process.env.LAB_MONGODB_DB || "ui-lab",
+        })
+      : createMemoryAgentKeyStore();
+    const authenticate = allowlistedAuthenticate(
+      auth.authenticate,
+      agentKeyStore,
+    );
+    const authenticateForResource = allowlistedAuthenticateForResource(
+      auth.authenticateForResource,
+      agentKeyStore,
+    );
+    const authorization =
       typeof req.headers.authorization === "string"
         ? req.headers.authorization
-        : undefined,
-      {
+        : undefined;
+
+    if (url.pathname.replace(/\/+$/, "") === "/api/mcp") {
+      await serveMcpRequest(req, res, {
         store: storeFromEnv(),
-        writeToken: process.env.LAB_WRITE_TOKEN,
+        authenticateForResource,
         origin,
-      },
-    );
+        body,
+      });
+      return;
+    }
+
+    const isKeysRoute = /^\/api\/lab\/keys(?:\/|$)/.test(url.pathname);
+    const result = isKeysRoute
+      ? await handleAgentKeysApi(method, url, body, authorization, {
+          authenticate,
+          service: agentKeyServiceFromEnv(),
+          origin,
+        })
+      : await handleLabApi(method, url, body, authorization, {
+          store: storeFromEnv(),
+          authenticate,
+          origin,
+        });
     sendJson(res, result.status, result.body);
   } catch (error) {
     if (error instanceof LabError) {
