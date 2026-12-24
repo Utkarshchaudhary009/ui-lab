@@ -25,17 +25,6 @@
       "createdAt": "2026-12-24T11:44:27.660Z",
       "updatedAt": "2026-12-24T11:44:27.660Z",
       "description": "Centered email and password form with validation states."
-    },
-    "token-flow-test": {
-      "id": "token-flow-test",
-      "title": "Token Flow Test",
-      "tags": [
-        "flow",
-        "test"
-      ],
-      "source": "export const meta = {\n  title: \"Token Flow Test\",\n  tags: [\"flow\", \"test\"],\n};\n\nexport default function Preview() {\n  return (\n    <div className=\"mx-auto max-w-3xl p-8\">\n      <h1 className=\"text-3xl font-semibold tracking-tight text-slate-900\">{\"Token Flow Test\"}</h1>\n      <p className=\"mt-2 text-slate-600\">\n        Edit <code className=\"rounded bg-slate-100 px-1.5 py-0.5 font-mono text-sm\">previews/token-flow-test.tsx</code> and save.\n      </p>\n    </div>\n  );\n}\n",
-      "createdAt": "2026-12-24T11:47:35.289Z",
-      "updatedAt": "2026-12-24T11:47:35.289Z"
     }
   }
 }
