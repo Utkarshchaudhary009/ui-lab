@@ -25,17 +25,6 @@
       "createdAt": "2026-12-24T11:44:27.660Z",
       "updatedAt": "2026-12-24T11:44:27.660Z",
       "description": "Centered email and password form with validation states."
-    },
-    "recovery-check": {
-      "id": "recovery-check",
-      "title": "Recovery Check",
-      "tags": [
-        "smoke"
-      ],
-      "source": "export const meta = { title: \"Recovery Check\", description: \"Post-recovery smoke\", tags: [\"smoke\"] };\nexport default function Preview() { return <div className=\"p-6 text-lg\">Recovery ok</div>; }\n",
-      "createdAt": "2026-12-24T13:07:23.528Z",
-      "updatedAt": "2026-12-24T13:07:23.528Z",
-      "description": "Post-recovery smoke"
     }
   }
 }
