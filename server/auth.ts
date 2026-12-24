@@ -2,8 +2,7 @@ import { createClerkClient } from "@clerk/backend";
 
 export type AuthUser = {
   userId: string;
-  tokenType: "session_token" | "m2m_token" | "oauth_token" | "api_key";
-  machineId?: string;
+  tokenType: "session_token" | "oauth_token" | "agent_key";
 };
 
 export type Authenticate = (
@@ -62,44 +61,15 @@ export function createClerkAuth(config: ClerkAuthConfig): {
       isAuthenticated?: boolean;
       tokenType?: string;
       userId?: string | null;
-      machineId?: unknown;
-      subject?: unknown;
-      claims?: Record<string, unknown> | null;
     };
-    if (!value.isAuthenticated || !value.tokenType) {
+    if (!value.isAuthenticated || !value.tokenType || !value.userId) {
       return null;
     }
     if (value.tokenType === "session_token") {
-      return value.userId
-        ? { userId: value.userId, tokenType: "session_token" }
-        : null;
-    }
-    if (value.tokenType === "m2m_token") {
-      const claims = value.claims;
-      const userId =
-        typeof claims?.userId === "string" && claims.userId.startsWith("user_")
-          ? claims.userId
-          : null;
-      if (!userId || (claims?.app && claims.app !== "ui-lab")) {
-        return null;
-      }
-      const machineId =
-        typeof value.machineId === "string"
-          ? value.machineId
-          : typeof value.subject === "string"
-            ? value.subject
-            : undefined;
-      return machineId ? { userId, tokenType: "m2m_token", machineId } : null;
+      return { userId: value.userId, tokenType: "session_token" };
     }
     if (value.tokenType === "oauth_token") {
-      return value.userId
-        ? { userId: value.userId, tokenType: "oauth_token" }
-        : null;
-    }
-    if (value.tokenType === "api_key") {
-      return value.userId
-        ? { userId: value.userId, tokenType: "api_key" }
-        : null;
+      return { userId: value.userId, tokenType: "oauth_token" };
     }
     return null;
   }
@@ -124,7 +94,7 @@ export function createClerkAuth(config: ClerkAuthConfig): {
 
   const authenticate: Authenticate = (authorization) =>
     verify(authorization, {
-      acceptsToken: ["session_token", "m2m_token", "api_key"],
+      acceptsToken: ["session_token"],
     });
 
   const authenticateForResource: AuthenticateForResource = async (

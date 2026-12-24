@@ -93,8 +93,7 @@ function memoryStore(): PreviewStore {
 const origin = "https://lab.example.com";
 const user: AuthUser = {
   userId: "user_alpha",
-  tokenType: "m2m_token",
-  machineId: "mch_1",
+  tokenType: "agent_key",
 };
 
 async function connect(store: PreviewStore) {

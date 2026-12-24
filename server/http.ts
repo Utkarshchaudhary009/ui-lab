@@ -1,11 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createClerkClient } from "@clerk/backend";
 import { LabError } from "../src/lab/core.js";
 import {
-  allowlistedAuthenticate,
-  allowlistedAuthenticateForResource,
+  createAgentKeyAuthenticate,
   createAgentKeyService,
-  createClerkAgentKeyMachines,
   createMemoryAgentKeyStore,
   createMongoAgentKeyStore,
   handleAgentKeysApi,
@@ -62,18 +59,11 @@ function agentKeyServiceFromEnv() {
   if (!mongoUri) {
     throw new LabError("MONGODB_URI must be configured for agent keys", 500);
   }
-  const secretKey = process.env.CLERK_SECRET_KEY;
-  if (!secretKey) {
-    throw new LabError("Clerk is not configured", 500);
-  }
-  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-  const clerk = createClerkClient({ secretKey, publishableKey });
   return createAgentKeyService({
     store: createMongoAgentKeyStore({
       uri: mongoUri,
       dbName: process.env.LAB_MONGODB_DB || "ui-lab",
     }),
-    machines: createClerkAgentKeyMachines(clerk, publishableKey),
   });
 }
 
@@ -164,14 +154,16 @@ export async function serveLabRequest(
           dbName: process.env.LAB_MONGODB_DB || "ui-lab",
         })
       : createMemoryAgentKeyStore();
-    const authenticate = allowlistedAuthenticate(
-      auth.authenticate,
-      agentKeyStore,
-    );
-    const authenticateForResource = allowlistedAuthenticateForResource(
-      auth.authenticateForResource,
-      agentKeyStore,
-    );
+    const authenticateAgentKey = createAgentKeyAuthenticate(agentKeyStore);
+    const authenticate = async (authorization: string | undefined) =>
+      (await authenticateAgentKey(authorization)) ??
+      auth.authenticate(authorization);
+    const authenticateForResource = async (
+      authorization: string | undefined,
+      resourceUrl: string,
+    ) =>
+      (await authenticateAgentKey(authorization)) ??
+      auth.authenticateForResource(authorization, resourceUrl);
     const authorization =
       typeof req.headers.authorization === "string"
         ? req.headers.authorization

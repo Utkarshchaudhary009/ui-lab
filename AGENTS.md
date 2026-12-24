@@ -10,8 +10,8 @@ A preview is one TSX source with a default-exported React component and optional
 1. Local dev: `bun run dev` (port 5173) and edit `previews/<id>.tsx`; it hot-reloads.
 2. Hosted: create an agent key in the hosted gallery (**Sign in** → **Agent keys**), set
    `UI_LAB_URL` and `UI_LAB_TOKEN`, then
-   `bun run lab publish ./component.tsx --title "Name" --tags a,b`. Agent keys are per-user Clerk
-   machine tokens checked against MongoDB on each request, so revocation is immediate.
+   `bun run lab publish ./component.tsx --title "Name" --tags a,b`. Agent keys are UI Lab's own
+   per-user hashed tokens stored in MongoDB, so revocation is immediate.
 3. Share the printed URL: `<lab-host>/p/<id>`; standalone embed: `<lab-host>/embed/<id>`.
 4. Read back with `bun run lab get <id>`; clean up old experiments with `bun run lab rm <id>`.
 

@@ -1,88 +1,54 @@
 import { describe, expect, test } from "bun:test";
-import { LabError } from "../src/lab/core";
 import {
-  type AgentKeyMachines,
-  allowlistedAuthenticate,
-  allowlistedAuthenticateForResource,
+  createAgentKeyAuthenticate,
   createAgentKeyService,
   createMemoryAgentKeyStore,
   handleAgentKeysApi,
 } from "./agent-keys";
 import type { Authenticate, AuthUser } from "./auth";
 
-function fakeMachines() {
-  let counter = 0;
-  const machines = new Map<
-    string,
-    {
-      id: string;
-      secretKey: string;
-      name: string;
-      claims?: Record<string, unknown>;
-    }
-  >();
-  const api: AgentKeyMachines = {
-    async create(name) {
-      counter += 1;
-      const id = `mch_${counter}`;
-      const secretKey = `ak_${counter}`;
-      machines.set(id, { id, secretKey, name });
-      return { id, secretKey };
-    },
-    async remove(id) {
-      machines.delete(id);
-    },
-    async createToken(machineId, secretKey, claims) {
-      const machine = machines.get(machineId);
-      if (!machine || machine.secretKey !== secretKey) {
-        throw new LabError("Bad machine secret", 401);
-      }
-      machine.claims = claims;
-      return `mt_${machineId}`;
-    },
-  };
-  return { api, machines };
-}
-
 const USER_A = "user_alpha";
 const USER_B = "user_beta";
 
 describe("agent key service", () => {
-  test("creates, lists, and revokes per-user machine tokens", async () => {
-    const { api: machines, machines: machineMap } = fakeMachines();
+  test("creates hashed per-user keys and revokes them", async () => {
+    const store = createMemoryAgentKeyStore();
     const service = createAgentKeyService({
-      store: createMemoryAgentKeyStore(),
-      machines,
+      store,
       now: () => new Date("2026-12-24T12:00:00.000Z"),
     });
 
     const created = await service.create(USER_A, "  Cursor agent  ");
-    expect(created).toEqual({
-      key: {
-        id: "mch_1",
-        name: "Cursor agent",
-        createdAt: "2026-12-24T12:00:00.000Z",
-      },
-      token: "mt_mch_1",
+    expect(created.key).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{16}$/),
+      name: "Cursor agent",
+      createdAt: "2026-12-24T12:00:00.000Z",
     });
-    expect(machineMap.get("mch_1")).toEqual({
-      id: "mch_1",
-      secretKey: "ak_1",
-      name: `ui-lab:${USER_A}:Cursor agent`,
-      claims: { userId: USER_A, app: "ui-lab" },
+    expect(created.token).toMatch(/^uilab_[a-f0-9]{16}_[A-Za-z0-9_-]{43}$/);
+    expect(created.token).toContain(created.key.id);
+
+    const rest = created.token.slice("uilab_".length);
+    const separator = rest.indexOf("_");
+    const secret = rest.slice(separator + 1);
+    const record = await store.get(created.key.id);
+    expect(record).toEqual({
+      ...created.key,
+      userId: USER_A,
+      hash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
+    expect(record?.hash).not.toContain(secret);
 
     expect(await service.list(USER_A)).toEqual([created.key]);
     expect(await service.list(USER_B)).toEqual([]);
 
-    await expect(service.revoke(USER_B, "mch_1")).rejects.toMatchObject({
+    await expect(service.revoke(USER_B, created.key.id)).rejects.toMatchObject({
       message: "Agent key not found",
       status: 404,
     });
-    expect(machineMap.has("mch_1")).toBe(true);
+    expect(await store.get(created.key.id)).not.toBeNull();
 
-    expect(await service.revoke(USER_A, "mch_1")).toEqual(created.key);
-    expect(machineMap.has("mch_1")).toBe(false);
+    expect(await service.revoke(USER_A, created.key.id)).toEqual(created.key);
+    expect(await store.get(created.key.id)).toBeNull();
     expect(await service.list(USER_A)).toEqual([]);
 
     const defaults = await service.create(USER_A, "");
@@ -92,36 +58,59 @@ describe("agent key service", () => {
       status: 400,
     });
   });
+});
 
-  test("cleans up the machine when minting or storing fails", async () => {
-    const { api: machines, machines: machineMap } = fakeMachines();
-    const service = createAgentKeyService({
-      store: createMemoryAgentKeyStore(),
-      machines: {
-        ...machines,
-        async createToken() {
-          throw new LabError("mint failed", 502);
-        },
-      },
+describe("agent key authentication", () => {
+  test("authenticates a valid key and rejects bad, revoked, and malformed keys", async () => {
+    const store = createMemoryAgentKeyStore();
+    const service = createAgentKeyService({ store });
+    const authenticate = createAgentKeyAuthenticate(store);
+
+    const created = await service.create(USER_A, "Laptop");
+    expect(await authenticate(`Bearer ${created.token}`)).toEqual({
+      userId: USER_A,
+      tokenType: "agent_key",
     });
-    await expect(service.create(USER_A, "Broken")).rejects.toMatchObject({
-      message: "mint failed",
-      status: 502,
+
+    const rest = created.token.slice("uilab_".length);
+    const separator = rest.indexOf("_");
+    const id = rest.slice(0, separator);
+    const secret = rest.slice(separator + 1);
+    const last = secret.slice(-1);
+    const tampered = `uilab_${id}_${secret.slice(0, -1)}${last === "A" ? "B" : "A"}`;
+    expect(tampered).not.toBe(created.token);
+    expect(await authenticate(`Bearer ${tampered}`)).toBeNull();
+    expect(await authenticate(`Bearer ${created.token}`)).not.toBeNull();
+    expect(
+      await authenticate(`Bearer uilab_0000000000000000_${secret}`),
+    ).toBeNull();
+    expect(await authenticate("Bearer not-a-valid-token")).toBeNull();
+    expect(await authenticate(`Bearer uilab_${id}_short`)).toBeNull();
+    expect(await authenticate(undefined)).toBeNull();
+    expect(await authenticate("Basic abc")).toBeNull();
+
+    await service.revoke(USER_A, created.key.id);
+    expect(await authenticate(`Bearer ${created.token}`)).toBeNull();
+
+    const other = await service.create(USER_B, "Other");
+    expect(await authenticate(`Bearer ${other.token}`)).toEqual({
+      userId: USER_B,
+      tokenType: "agent_key",
     });
-    expect(machineMap.size).toBe(0);
   });
 
-  test("treats an already-deleted machine as revoked", async () => {
-    const { api: machines, machines: machineMap } = fakeMachines();
-    const service = createAgentKeyService({
-      store: createMemoryAgentKeyStore(),
-      machines,
+  test("ignores records without a valid hash", async () => {
+    const store = createMemoryAgentKeyStore();
+    await store.create({
+      id: "0123456789abcdef",
+      userId: USER_A,
+      name: "Legacy machine key",
+      createdAt: "2026-12-24T12:00:00.000Z",
+      hash: "",
     });
-    const created = await service.create(USER_A, "Gone");
-    machineMap.delete(created.key.id);
-    await expect(service.revoke(USER_A, created.key.id)).resolves.toEqual(
-      created.key,
-    );
+    const authenticate = createAgentKeyAuthenticate(store);
+    const token = `uilab_0123456789abcdef_${"a".repeat(43)}`;
+    expect(await authenticate(`Bearer ${token}`)).toBeNull();
   });
 });
 
@@ -132,8 +121,8 @@ describe("agent keys API", () => {
     if (authorization === "Bearer session_a") {
       return { userId: USER_A, tokenType: "session_token" };
     }
-    if (authorization === "Bearer m2m_a") {
-      return { userId: USER_A, tokenType: "m2m_token" };
+    if (authorization === "Bearer agent_key") {
+      return { userId: USER_A, tokenType: "agent_key" };
     }
     return null;
   };
@@ -158,10 +147,8 @@ describe("agent keys API", () => {
   }
 
   test("requires a browser session and manages keys", async () => {
-    const { api: machines } = fakeMachines();
     const service = createAgentKeyService({
       store: createMemoryAgentKeyStore(),
-      machines,
     });
     expect(await call(service, "GET", "/api/lab/keys")).toEqual({
       status: 401,
@@ -169,7 +156,7 @@ describe("agent keys API", () => {
     });
     expect(
       await call(service, "GET", "/api/lab/keys", {
-        authorization: "Bearer m2m_a",
+        authorization: "Bearer agent_key",
       }),
     ).toEqual({
       status: 403,
@@ -180,32 +167,25 @@ describe("agent keys API", () => {
       authorization: "Bearer session_a",
       body: { name: "Claude Code" },
     });
-    expect(created).toEqual({
-      status: 201,
-      body: {
-        key: {
-          id: "mch_1",
-          name: "Claude Code",
-          createdAt: expect.any(String),
-        },
-        token: "mt_mch_1",
-      },
+    expect(created.status).toBe(201);
+    const createdBody = created.body as {
+      key: { id: string; name: string; createdAt: string };
+      token: string;
+    };
+    expect(createdBody.key).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{16}$/),
+      name: "Claude Code",
+      createdAt: expect.any(String),
     });
+    expect(createdBody.token).toMatch(/^uilab_/);
+
     expect(
       await call(service, "GET", "/api/lab/keys", {
         authorization: "Bearer session_a",
       }),
     ).toEqual({
       status: 200,
-      body: {
-        keys: [
-          {
-            id: "mch_1",
-            name: "Claude Code",
-            createdAt: expect.any(String),
-          },
-        ],
-      },
+      body: { keys: [createdBody.key] },
     });
     expect(
       await call(service, "POST", "/api/lab/keys", {
@@ -217,100 +197,20 @@ describe("agent keys API", () => {
       body: { error: "Request body must be a JSON object" },
     });
     expect(
-      await call(service, "DELETE", "/api/lab/keys/mch_1", {
+      await call(service, "DELETE", `/api/lab/keys/${createdBody.key.id}`, {
         authorization: "Bearer session_a",
       }),
     ).toEqual({
       status: 200,
-      body: {
-        key: {
-          id: "mch_1",
-          name: "Claude Code",
-          createdAt: expect.any(String),
-        },
-      },
+      body: { key: createdBody.key },
     });
     expect(
-      await call(service, "DELETE", "/api/lab/keys/mch_1", {
+      await call(service, "DELETE", `/api/lab/keys/${createdBody.key.id}`, {
         authorization: "Bearer session_a",
       }),
     ).toEqual({
       status: 404,
       body: { error: "Agent key not found" },
     });
-  });
-});
-
-describe("agent key allowlist", () => {
-  test("rejects machine tokens after the key is revoked", async () => {
-    const { api: machines } = fakeMachines();
-    const store = createMemoryAgentKeyStore();
-    const service = createAgentKeyService({ store, machines });
-    const authenticate: Authenticate = async (authorization) =>
-      authorization === "Bearer machine_token"
-        ? {
-            userId: USER_A,
-            tokenType: "m2m_token",
-            machineId: "mch_1",
-          }
-        : authorization === "Bearer session_a"
-          ? { userId: USER_A, tokenType: "session_token" }
-          : null;
-    const guarded = allowlistedAuthenticate(authenticate, store);
-    const guardedForResource = allowlistedAuthenticateForResource(
-      authenticate,
-      store,
-    );
-
-    expect(await guarded("Bearer session_a")).toEqual({
-      userId: USER_A,
-      tokenType: "session_token",
-    });
-    expect(await guarded("Bearer machine_token")).toBeNull();
-
-    const created = await service.create(USER_A, "Agent");
-    expect(await guarded("Bearer machine_token")).toEqual({
-      userId: USER_A,
-      tokenType: "m2m_token",
-      machineId: "mch_1",
-    });
-    expect(
-      await guardedForResource(
-        "Bearer machine_token",
-        "https://lab.example.com/api/mcp",
-      ),
-    ).toEqual({
-      userId: USER_A,
-      tokenType: "m2m_token",
-      machineId: "mch_1",
-    });
-
-    await service.revoke(USER_A, created.key.id);
-    expect(await guarded("Bearer machine_token")).toBeNull();
-    expect(
-      await guardedForResource(
-        "Bearer machine_token",
-        "https://lab.example.com/api/mcp",
-      ),
-    ).toBeNull();
-  });
-
-  test("rejects machine tokens without a matching owner", async () => {
-    const store = createMemoryAgentKeyStore();
-    await store.create({
-      id: "mch_2",
-      userId: USER_B,
-      name: "Other",
-      createdAt: "2026-12-24T12:00:00.000Z",
-    });
-    const guarded = allowlistedAuthenticate(
-      async () => ({
-        userId: USER_A,
-        tokenType: "m2m_token",
-        machineId: "mch_2",
-      }),
-      store,
-    );
-    expect(await guarded("Bearer token")).toBeNull();
   });
 });

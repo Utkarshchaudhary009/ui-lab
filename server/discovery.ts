@@ -384,7 +384,7 @@ export function openApiDocument(origin: string) {
           type: "http",
           scheme: "bearer",
           description:
-            "Agent key from UI Lab Agent keys (UI_LAB_TOKEN), or a Clerk OAuth/M2M access token.",
+            "Agent key from UI Lab Agent keys (UI_LAB_TOKEN), or a Clerk OAuth access token.",
         },
       },
       schemas: {

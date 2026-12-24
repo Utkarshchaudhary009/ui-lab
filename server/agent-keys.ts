@@ -1,11 +1,9 @@
-import { type ClerkClient, createClerkClient } from "@clerk/backend";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { MongoClient } from "mongodb";
 import { LabError } from "../src/lab/core.js";
-import type {
-  Authenticate,
-  AuthenticateForResource,
-  AuthUser,
-} from "./auth.js";
+import { type Authenticate, type AuthUser, bearerToken } from "./auth.js";
+
+const TOKEN_PREFIX = "uilab_";
 
 export type AgentKeyPublic = {
   id: string;
@@ -15,6 +13,7 @@ export type AgentKeyPublic = {
 
 export type AgentKeyRecord = AgentKeyPublic & {
   userId: string;
+  hash: string;
 };
 
 export type AgentKeyStore = {
@@ -131,16 +130,6 @@ function storeError(error: unknown): LabError {
   return new LabError(`Agent key store request failed: ${message}`, 502);
 }
 
-export type AgentKeyMachines = {
-  create(name: string): Promise<{ id: string; secretKey?: string }>;
-  remove(id: string): Promise<void>;
-  createToken(
-    machineId: string,
-    secretKey: string,
-    claims: Record<string, unknown>,
-  ): Promise<string>;
-};
-
 export type AgentKeyService = {
   list(userId: string): Promise<AgentKeyPublic[]>;
   create(
@@ -171,18 +160,38 @@ function normalizeKeyName(input: unknown): string {
   return name;
 }
 
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    (error as { status?: unknown }).status === 404
-  );
+function hashSecret(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex");
+}
+
+function secretMatches(secret: string, storedHash: string): boolean {
+  if (typeof storedHash !== "string" || !/^[a-f0-9]{64}$/.test(storedHash)) {
+    return false;
+  }
+  const expected = Buffer.from(storedHash, "hex");
+  const actual = Buffer.from(hashSecret(secret), "hex");
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+function parseToken(token: string): { id: string; secret: string } | null {
+  if (!token.startsWith(TOKEN_PREFIX)) {
+    return null;
+  }
+  const rest = token.slice(TOKEN_PREFIX.length);
+  const separator = rest.indexOf("_");
+  if (separator <= 0) {
+    return null;
+  }
+  const id = rest.slice(0, separator);
+  const secret = rest.slice(separator + 1);
+  if (!/^[a-f0-9]{16}$/.test(id) || !/^[A-Za-z0-9_-]{20,}$/.test(secret)) {
+    return null;
+  }
+  return { id, secret };
 }
 
 export function createAgentKeyService(options: {
   store: AgentKeyStore;
-  machines: AgentKeyMachines;
   now?: () => Date;
 }): AgentKeyService {
   const now = options.now ?? (() => new Date());
@@ -193,49 +202,25 @@ export function createAgentKeyService(options: {
     },
     async create(userId, nameInput) {
       const name = normalizeKeyName(nameInput);
-      const machine = await options.machines.create(`ui-lab:${userId}:${name}`);
-      if (!machine.secretKey) {
-        throw new LabError("Could not create an agent key", 502);
-      }
-      let token: string;
-      try {
-        token = await options.machines.createToken(
-          machine.id,
-          machine.secretKey,
-          {
-            userId,
-            app: "ui-lab",
-          },
-        );
-      } catch (error) {
-        await options.machines.remove(machine.id).catch(() => undefined);
-        throw error;
-      }
+      const id = randomBytes(8).toString("hex");
+      const secret = randomBytes(32).toString("base64url");
       const record: AgentKeyRecord = {
-        id: machine.id,
+        id,
         userId,
         name,
+        hash: hashSecret(secret),
         createdAt: now().toISOString(),
       };
-      try {
-        await options.store.create(record);
-      } catch (error) {
-        await options.machines.remove(machine.id).catch(() => undefined);
-        throw error;
-      }
-      return { key: publicKey(record), token };
+      await options.store.create(record);
+      return {
+        key: publicKey(record),
+        token: `${TOKEN_PREFIX}${id}_${secret}`,
+      };
     },
     async revoke(userId, id) {
       const record = await options.store.get(id);
       if (!record || record.userId !== userId) {
         throw new LabError("Agent key not found", 404);
-      }
-      try {
-        await options.machines.remove(record.id);
-      } catch (error) {
-        if (!isNotFound(error)) {
-          throw error;
-        }
       }
       await options.store.remove(record.id);
       return publicKey(record);
@@ -243,79 +228,22 @@ export function createAgentKeyService(options: {
   };
 }
 
-async function activeUser(
-  user: AuthUser | null,
-  store: AgentKeyStore,
-): Promise<AuthUser | null> {
-  if (!user) {
-    return null;
-  }
-  if (user.tokenType !== "m2m_token") {
+export function createAgentKeyAuthenticate(store: AgentKeyStore): Authenticate {
+  return async (authorization) => {
+    const token = bearerToken(authorization);
+    if (!token) {
+      return null;
+    }
+    const parsed = parseToken(token);
+    if (!parsed) {
+      return null;
+    }
+    const record = await store.get(parsed.id);
+    if (!record || !secretMatches(parsed.secret, record.hash)) {
+      return null;
+    }
+    const user: AuthUser = { userId: record.userId, tokenType: "agent_key" };
     return user;
-  }
-  if (!user.machineId) {
-    return null;
-  }
-  const record = await store.get(user.machineId);
-  if (!record || record.userId !== user.userId) {
-    return null;
-  }
-  return user;
-}
-
-export function allowlistedAuthenticate(
-  authenticate: Authenticate,
-  store: AgentKeyStore,
-): Authenticate {
-  return async (authorization) =>
-    activeUser(await authenticate(authorization), store);
-}
-
-export function allowlistedAuthenticateForResource(
-  authenticateForResource: AuthenticateForResource,
-  store: AgentKeyStore,
-): AuthenticateForResource {
-  return async (authorization, resourceUrl) =>
-    activeUser(
-      await authenticateForResource(authorization, resourceUrl),
-      store,
-    );
-}
-
-export function createClerkAgentKeyMachines(
-  clerk: ClerkClient,
-  publishableKey?: string,
-): AgentKeyMachines {
-  return {
-    async create(name) {
-      const machine = await clerk.machines.create({
-        name,
-        defaultTokenTtl: 60 * 60 * 24 * 365,
-      });
-      return { id: machine.id, secretKey: machine.secretKey };
-    },
-    async remove(id) {
-      await clerk.machines.delete(id);
-    },
-    async createToken(machineId, secretKey, claims) {
-      const machineClerk = createClerkClient({
-        secretKey,
-        publishableKey,
-      });
-      const token = await machineClerk.m2m.createToken({
-        machineSecretKey: secretKey,
-        tokenFormat: "opaque",
-        secondsUntilExpiration: null,
-        claims,
-      });
-      if (!token.token) {
-        throw new LabError(
-          `Could not mint token for machine ${machineId}`,
-          502,
-        );
-      }
-      return token.token;
-    },
   };
 }
 
