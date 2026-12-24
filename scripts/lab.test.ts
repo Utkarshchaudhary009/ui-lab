@@ -9,12 +9,37 @@ describe("splitArgs", () => {
     });
   });
 
-  test("rejects unknown options", () => {
+  test("parses publish flags with separate and equals values", () => {
+    expect(
+      splitArgs([
+        "publish",
+        "card.tsx",
+        "--title",
+        "Pricing card",
+        "--id=card",
+        "--tags=marketing,card",
+        "--json",
+      ]),
+    ).toEqual({
+      positional: ["publish", "card.tsx"],
+      flags: new Map([
+        ["title", "Pricing card"],
+        ["id", "card"],
+        ["tags", "marketing,card"],
+        ["json", "true"],
+      ]),
+    });
+  });
+
+  test("rejects unknown and missing option values", () => {
     expect(() => splitArgs(["new", "Banner", "--tag", "hero"])).toThrow(
       "Unknown option: --tag",
     );
     expect(() => splitArgs(["list", "--jsno"])).toThrow(
       "Unknown option: --jsno",
+    );
+    expect(() => splitArgs(["publish", "card.tsx", "--title"])).toThrow(
+      "--title needs a value",
     );
   });
 

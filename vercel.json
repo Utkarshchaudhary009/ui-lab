@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "bun install --frozen-lockfile",
+  "buildCommand": "bun run build",
+  "trailingSlash": false,
+  "git": {
+    "deploymentEnabled": {
+      "lab-data": false
+    }
+  },
+  "rewrites": [
+    { "source": "/p/:id", "destination": "/index.html" },
+    { "source": "/embed/:id", "destination": "/index.html" }
+  ]
+}

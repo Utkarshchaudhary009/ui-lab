@@ -6,9 +6,20 @@ export type Route =
 
 const PREVIEW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
-export function parseRoute(hash: string): Route {
-  const clean = hash.replace(/^#/, "");
-  if (clean === "" || clean === "/") {
+export function parseRoute(pathname: string, hash = ""): Route {
+  const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+  let clean = "";
+  if (normalizedPath !== "/" && normalizedPath !== "/index.html") {
+    clean = normalizedPath.startsWith("/")
+      ? normalizedPath
+      : `/${normalizedPath}`;
+  } else {
+    const hashPath = hash.replace(/^#/, "");
+    if (hashPath && hashPath !== "/") {
+      clean = hashPath.startsWith("/") ? hashPath : `/${hashPath}`;
+    }
+  }
+  if (clean === "") {
     return { name: "gallery" };
   }
   const match = clean.match(/^\/(p|embed)\/([^/?#]+)\/?$/);
@@ -27,10 +38,10 @@ export function parseRoute(hash: string): Route {
   return match[1] === "embed" ? { name: "embed", id } : { name: "preview", id };
 }
 
-export function previewHash(id: string): string {
-  return `#/p/${encodeURIComponent(id)}`;
+export function previewPath(id: string): string {
+  return `/p/${encodeURIComponent(id)}`;
 }
 
-export function embedHash(id: string): string {
-  return `#/embed/${encodeURIComponent(id)}`;
+export function embedPath(id: string): string {
+  return `/embed/${encodeURIComponent(id)}`;
 }

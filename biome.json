@@ -12,7 +12,9 @@
       "scripts/**",
       "*.json",
       "*.ts",
-      "*.mjs"
+      "*.mjs",
+      "server/**",
+      "api/**"
     ]
   },
   "formatter": {

@@ -1,4 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  ApiError,
+  deletePreview,
+  fetchConfig,
+  fetchPreview,
+  getWriteToken,
+  type LabConfig,
+  type LabPreview,
+} from "./api";
+import { CopyCommand } from "./copy-command";
 import {
   ArrowLeftIcon,
   ExpandIcon,
@@ -8,8 +18,7 @@ import {
   TabletIcon,
   TrashIcon,
 } from "./icons";
-import { getPreview } from "./registry";
-import { embedHash } from "./route";
+import { embedPath } from "./route";
 import { MissingPreview } from "./status-pages";
 
 type ViewportKey = "mobile" | "tablet" | "desktop" | "full";
@@ -27,26 +36,98 @@ const VIEWPORTS = [
 }>;
 
 export function PreviewPage({ id }: { id: string }) {
-  const preview = getPreview(id);
+  const [preview, setPreview] = useState<LabPreview | null>(null);
+  const [config, setConfig] = useState<LabConfig>({ requiresAuth: false });
+  const [status, setStatus] = useState<
+    "loading" | "ready" | "missing" | "error"
+  >("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [viewport, setViewport] = useState<ViewportKey>("full");
   const [loaded, setLoaded] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  if (!preview) {
+  useEffect(() => {
+    let cancelled = false;
+    setStatus("loading");
+    setLoadError(null);
+    Promise.all([fetchPreview(id), fetchConfig()]).then(
+      ([record, labConfig]) => {
+        if (cancelled) {
+          return;
+        }
+        setPreview(record);
+        setConfig(labConfig);
+        setStatus("ready");
+        document.title = `${record.title} · UI Lab`;
+      },
+      (cause: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        if (cause instanceof ApiError && cause.status === 404) {
+          setStatus("missing");
+          return;
+        }
+        setLoadError(
+          cause instanceof Error ? cause.message : "Could not load preview.",
+        );
+        setStatus("error");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  if (status === "loading") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-slate-100">
+        <span className="sr-only">Loading preview</span>
+        <span
+          className="h-6 w-6 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-600 motion-reduce:animate-none"
+          aria-hidden="true"
+        />
+      </div>
+    );
+  }
+
+  if (status === "missing") {
     return <MissingPreview id={id} />;
+  }
+
+  if (status === "error" || !preview) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center px-6 py-16">
+        <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-8 text-center shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-widest text-red-600">
+            Could not load preview
+          </p>
+          <p className="mt-2 text-sm text-slate-700">
+            {loadError ?? "Unexpected error."}
+          </p>
+          <a
+            href="/"
+            className="mt-6 inline-flex h-11 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          >
+            <ArrowLeftIcon />
+            All previews
+          </a>
+        </div>
+      </main>
+    );
   }
 
   const active =
     VIEWPORTS.find((item) => item.key === viewport) ?? VIEWPORTS[3];
-  const canManage = import.meta.env.DEV;
+  const canManage = !config.requiresAuth || Boolean(getWriteToken());
 
   async function handleDelete() {
     if (!preview) {
       return;
     }
     const confirmed = window.confirm(
-      `Delete "${preview.title}"? This removes previews/${preview.id}.tsx.`,
+      `Delete "${preview.title}"? This removes the preview for everyone.`,
     );
     if (!confirmed) {
       return;
@@ -54,20 +135,8 @@ export function PreviewPage({ id }: { id: string }) {
     setDeleting(true);
     setDeleteError(null);
     try {
-      const response = await fetch(
-        `/api/lab/previews?id=${encodeURIComponent(preview.id)}`,
-        {
-          method: "DELETE",
-        },
-      );
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(data.error ?? "Could not delete preview.");
-      }
-      window.location.hash = "#/";
-      window.location.reload();
+      await deletePreview(preview.id);
+      window.location.assign("/");
     } catch (cause) {
       setDeleteError(
         cause instanceof Error ? cause.message : "Could not delete preview.",
@@ -81,7 +150,7 @@ export function PreviewPage({ id }: { id: string }) {
       <header className="shrink-0 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:px-6 sm:py-3">
           <a
-            href="#/"
+            href="/"
             className="inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
             aria-label="Back to all previews"
           >
@@ -101,8 +170,11 @@ export function PreviewPage({ id }: { id: string }) {
             </p>
           </div>
           <div className="flex items-center gap-1.5">
+            <div className="hidden md:block">
+              <CopyCommand command={preview.url} label="Copy link" />
+            </div>
             <a
-              href={embedHash(preview.id)}
+              href={embedPath(preview.id)}
               target="_blank"
               rel="noreferrer"
               aria-label="Open standalone in a new tab"
@@ -182,7 +254,7 @@ export function PreviewPage({ id }: { id: string }) {
           ) : null}
           <iframe
             title={`Preview: ${preview.title}`}
-            src={embedHash(preview.id)}
+            src={embedPath(preview.id)}
             onLoad={() => setLoaded(true)}
             className="block h-full w-full border-0 bg-white"
           />

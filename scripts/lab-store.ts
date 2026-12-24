@@ -1,34 +1,47 @@
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
-import { humanizeId, slugify } from "../src/lab/text.ts";
+import {
+  extractTags,
+  LabError,
+  normalizeDescription,
+  normalizeSource,
+  normalizeTags,
+  normalizeTitle,
+  PREVIEW_ID_PATTERN,
+  type PreviewMetadata,
+  type PreviewRecord,
+  type PreviewSummary,
+  parsePreviewMeta,
+  previewFile,
+  renameSourceTitle,
+  templateFor,
+  toSummary,
+  validateId,
+} from "../src/lab/core.ts";
+import { slugify } from "../src/lab/text.ts";
 
-export const PREVIEW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-
-export const PREVIEWS_DIR = path.resolve(import.meta.dirname, "..", "previews");
-
-export class LabError extends Error {
-  status: number;
-
-  constructor(message: string, status = 400) {
-    super(message);
-    this.name = "LabError";
-    this.status = status;
-  }
-}
-
-export type PreviewSummary = {
-  id: string;
-  title: string;
-  tags: string[];
-  file: string;
+export type { PreviewMetadata, PreviewRecord, PreviewSummary };
+export {
+  extractTags,
+  LabError,
+  normalizeDescription,
+  normalizeSource,
+  normalizeTags,
+  normalizeTitle,
+  PREVIEW_ID_PATTERN,
+  parsePreviewMeta,
+  templateFor,
+  validateId,
 };
 
-export function validateId(id: string): string {
-  if (!PREVIEW_ID_PATTERN.test(id)) {
-    throw new LabError(`Invalid preview id: ${JSON.stringify(id)}`, 400);
-  }
-  return id;
-}
+export const PREVIEWS_DIR = path.resolve(import.meta.dirname, "..", "previews");
 
 export function previewPath(id: string, dir: string = PREVIEWS_DIR): string {
   validateId(id);
@@ -39,111 +52,55 @@ export function previewPath(id: string, dir: string = PREVIEWS_DIR): string {
   return resolved;
 }
 
-export function templateFor(id: string, title: string, tags: string[]): string {
-  const tagList =
-    tags.length > 0
-      ? `[${tags.map((tag) => JSON.stringify(tag)).join(", ")}]`
-      : "[]";
-  return `import type { PreviewMeta } from "../src/lab/preview-types";
-
-export const meta: PreviewMeta = {
-  title: ${JSON.stringify(title)},
-  tags: ${tagList},
-};
-
-export default function Preview() {
-  return (
-    <div className="mx-auto max-w-3xl p-8">
-      <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{${JSON.stringify(title)}}</h1>
-      <p className="mt-2 text-slate-600">
-        Edit <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-sm">previews/${id}.tsx</code> and save.
-      </p>
-    </div>
-  );
-}
-`;
-}
-
-export type PreviewMetadata = {
-  title: string;
-  description: string | undefined;
-  tags: string[];
-};
-
-function parseStringLiteral(literal: string): string | undefined {
+async function fileTimestamps(
+  file: string,
+): Promise<{ createdAt: string; updatedAt: string }> {
   try {
-    return literal.startsWith('"')
-      ? (JSON.parse(literal) as string)
-      : literal.slice(1, -1);
+    const info = await stat(file);
+    return {
+      createdAt: info.birthtime.toISOString(),
+      updatedAt: info.mtime.toISOString(),
+    };
   } catch {
-    return undefined;
+    const now = new Date().toISOString();
+    return { createdAt: now, updatedAt: now };
   }
 }
 
-function extractStringField(
-  source: string,
-  field: "title" | "description",
-): string | undefined {
-  const match = source.match(
-    new RegExp(
-      `${field}\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
-    ),
-  );
-  const literal = match?.[1];
-  return literal ? parseStringLiteral(literal) : undefined;
-}
-
-function extractTags(source: string): string[] {
-  const match = source.match(/tags\s*:\s*\[([^\]]*)\]/);
-  if (!match?.[1]) {
-    return [];
+async function readRecord(
+  id: string,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRecord> {
+  const file = previewPath(id, dir);
+  let source: string;
+  try {
+    source = await readFile(file, "utf8");
+  } catch {
+    throw new LabError(`Preview not found: ${id}`, 404);
   }
-  return [...match[1].matchAll(/"([^"]*)"|'([^']*)'/g)]
-    .map((item) => item[1] ?? item[2] ?? "")
-    .filter(Boolean);
-}
-
-export function parsePreviewMeta(source: string, id: string): PreviewMetadata {
-  return {
-    title: extractStringField(source, "title") ?? humanizeId(id),
-    description: extractStringField(source, "description"),
-    tags: extractTags(source),
+  const meta = parsePreviewMeta(source, id);
+  const timestamps = await fileTimestamps(file);
+  const record: PreviewRecord = {
+    id,
+    title: meta.title,
+    tags: meta.tags,
+    source,
+    ...timestamps,
   };
+  if (meta.description) {
+    record.description = meta.description;
+  }
+  return record;
 }
 
-export function normalizeTitle(input: unknown): string {
-  if (typeof input !== "string") {
-    throw new LabError("Title is required", 400);
+export async function getPreview(
+  id: unknown,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRecord> {
+  if (typeof id !== "string") {
+    throw new LabError("Preview id is required", 400);
   }
-  const title = input.replace(/\s+/g, " ").trim();
-  if (!title) {
-    throw new LabError("Title is required", 400);
-  }
-  if (title.length > 80) {
-    throw new LabError("Title must be 80 characters or fewer", 400);
-  }
-  return title;
-}
-
-export function normalizeTags(input: unknown): string[] {
-  if (input === undefined || input === null || input === "") {
-    return [];
-  }
-  const raw = typeof input === "string" ? input.split(",") : input;
-  if (!Array.isArray(raw)) {
-    throw new LabError("Tags must be a list of strings", 400);
-  }
-  const seen = new Set<string>();
-  for (const value of raw) {
-    if (typeof value !== "string") {
-      throw new LabError("Tags must be a list of strings", 400);
-    }
-    const tag = value.replace(/\s+/g, " ").trim().toLowerCase();
-    if (tag) {
-      seen.add(tag);
-    }
-  }
-  return [...seen].slice(0, 8);
+  return readRecord(id, dir);
 }
 
 export async function listPreviews(
@@ -162,14 +119,8 @@ export async function listPreviews(
     if (!PREVIEW_ID_PATTERN.test(id)) {
       continue;
     }
-    const source = await readFile(path.join(dir, file), "utf8");
-    const meta = parsePreviewMeta(source, id);
-    previews.push({
-      id,
-      title: meta.title,
-      tags: meta.tags,
-      file: `previews/${file}`,
-    });
+    const record = await readRecord(id, dir);
+    previews.push(toSummary(record));
   }
   return previews.sort((a, b) => a.title.localeCompare(b.title));
 }
@@ -210,16 +161,133 @@ export async function createPreview(
   input: {
     title: unknown;
     tags?: unknown;
+    description?: unknown;
+    source?: unknown;
+    id?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewSummary> {
-  const title = normalizeTitle(input.title);
-  const tags = normalizeTags(input.tags);
-  await mkdir(dir, { recursive: true });
-  const { id } = await writeNewPreview(slugify(title), dir, (candidate) =>
-    templateFor(candidate, title, tags),
+  const hasSource = input.source !== undefined;
+  const source = hasSource ? normalizeSource(input.source) : undefined;
+  const explicitId = input.id !== undefined ? validateId(input.id) : undefined;
+  const meta =
+    source !== undefined
+      ? parsePreviewMeta(source, explicitId ?? "preview")
+      : undefined;
+  const title = normalizeTitle(
+    input.title !== undefined ? input.title : meta?.title,
   );
-  return { id, title, tags, file: `previews/${id}.tsx` };
+  const description =
+    input.description !== undefined
+      ? normalizeDescription(input.description)
+      : meta?.description;
+  const tags =
+    input.tags !== undefined ? normalizeTags(input.tags) : (meta?.tags ?? []);
+  await mkdir(dir, { recursive: true });
+  const base = explicitId ?? slugify(title);
+  const { id } = await writeNewPreview(base, dir, (candidate) => {
+    if (source !== undefined) {
+      return title === parsePreviewMeta(source, candidate).title
+        ? source
+        : renameSourceTitle(source, title);
+    }
+    return templateFor(candidate, title, tags, description);
+  });
+  return toSummary(await readRecord(id, dir));
+}
+
+export async function publishPreview(
+  input: {
+    id?: unknown;
+    title?: unknown;
+    description?: unknown;
+    tags?: unknown;
+    source: unknown;
+  },
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRecord> {
+  const source = normalizeSource(input.source);
+  const explicitId = input.id !== undefined ? validateId(input.id) : undefined;
+  const currentId =
+    explicitId ??
+    slugify(
+      input.title !== undefined
+        ? normalizeTitle(input.title)
+        : extractTitleOrFallback(source),
+    );
+  await mkdir(dir, { recursive: true });
+  const target = previewPath(currentId, dir);
+  let exists = false;
+  try {
+    await readFile(target, "utf8");
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  let nextSource = source;
+  if (input.title !== undefined) {
+    const title = normalizeTitle(input.title);
+    const parsed = parsePreviewMeta(source, currentId);
+    if (parsed.title !== title) {
+      nextSource = renameSourceTitle(source, title);
+    }
+  }
+  if (exists) {
+    await writeFile(target, nextSource, "utf8");
+    return readRecord(currentId, dir);
+  }
+  const { id } = await writeNewPreview(currentId, dir, () => nextSource);
+  return readRecord(id, dir);
+}
+
+function extractTitleOrFallback(source: string): string {
+  const match = source.match(
+    /title\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/,
+  );
+  if (!match?.[1]) {
+    return "preview";
+  }
+  try {
+    const literal = match[1];
+    return literal.startsWith('"')
+      ? (JSON.parse(literal) as string)
+      : literal.slice(1, -1);
+  } catch {
+    return "preview";
+  }
+}
+
+export async function updatePreview(
+  id: unknown,
+  input: {
+    title?: unknown;
+    description?: unknown;
+    tags?: unknown;
+    source?: unknown;
+  },
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRecord> {
+  if (typeof id !== "string") {
+    throw new LabError("Preview id is required", 400);
+  }
+  validateId(id);
+  const existing = await readRecord(id, dir);
+  const offset =
+    input.source !== undefined
+      ? normalizeSource(input.source)
+      : existing.source;
+  const title =
+    input.title !== undefined ? normalizeTitle(input.title) : undefined;
+  const nextSource =
+    title !== undefined ? renameSourceTitle(offset, title) : offset;
+  if (input.description !== undefined) {
+    normalizeDescription(input.description);
+  }
+  if (input.tags !== undefined) {
+    normalizeTags(input.tags);
+  }
+  await writeFile(previewPath(id, dir), nextSource, "utf8");
+  return readRecord(id, dir);
 }
 
 export async function deletePreview(
@@ -229,21 +297,9 @@ export async function deletePreview(
   if (typeof id !== "string") {
     throw new LabError("Preview id is required", 400);
   }
-  const file = previewPath(id, dir);
-  let source: string;
-  try {
-    source = await readFile(file, "utf8");
-  } catch {
-    throw new LabError(`Preview not found: ${id}`, 404);
-  }
-  await unlink(file);
-  const meta = parsePreviewMeta(source, id);
-  return {
-    id,
-    title: meta.title,
-    tags: meta.tags,
-    file: `previews/${id}.tsx`,
-  };
+  const record = await readRecord(id, dir);
+  await unlink(previewPath(id, dir));
+  return toSummary(record);
 }
 
 export async function renamePreview(
@@ -256,32 +312,21 @@ export async function renamePreview(
   }
   const oldPath = previewPath(id, dir);
   const title = normalizeTitle(nextTitleInput);
-  let source: string;
-  try {
-    source = await readFile(oldPath, "utf8");
-  } catch {
-    throw new LabError(`Preview not found: ${id}`, 404);
-  }
+  const record = await readRecord(id, dir);
   const base = slugify(title);
-  const updated = source.replace(
-    /(title\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/,
-    (_match, prefix: string) => `${prefix}${JSON.stringify(title)}`,
-  );
+  const updated = renameSourceTitle(record.source, title);
   if (base === id) {
     await writeFile(oldPath, updated, "utf8");
-    return {
-      id,
+    return toSummary({
+      ...record,
       title,
       tags: extractTags(updated),
-      file: `previews/${id}.tsx`,
-    };
+      source: updated,
+    });
   }
   const { id: nextId } = await writeNewPreview(base, dir, () => updated);
   await unlink(oldPath);
-  return {
-    id: nextId,
-    title,
-    tags: extractTags(updated),
-    file: `previews/${nextId}.tsx`,
-  };
+  return toSummary(await readRecord(nextId, dir));
 }
+
+export { previewFile };

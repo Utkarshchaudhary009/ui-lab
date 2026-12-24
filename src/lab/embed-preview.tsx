@@ -1,36 +1,57 @@
 import { type ComponentType, useEffect, useState } from "react";
+import { ApiError, fetchPreview } from "./api";
 import { ErrorBoundary } from "./error-boundary";
-import type { PreviewModule } from "./preview-types";
-import { getPreview } from "./registry";
+import { compilePreview } from "./runtime";
 import { MissingPreview } from "./status-pages";
 
-function LazyPreview({ load }: { load: () => Promise<PreviewModule> }) {
+let tailwindPromise: Promise<unknown> | null = null;
+
+function ensurePreviewStyles(): Promise<unknown> {
+  if (!import.meta.env.PROD) {
+    return Promise.resolve();
+  }
+  tailwindPromise ??= import("@tailwindcss/browser");
+  return tailwindPromise;
+}
+
+function LazyPreview({ id }: { id: string }) {
   const [Component, setComponent] = useState<ComponentType | null>(null);
-  const [error, setError] = useState<Error | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [failure, setFailure] = useState<Error | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    load().then(
-      (module) => {
+    async function load() {
+      try {
+        await ensurePreviewStyles();
+        const preview = await fetchPreview(id);
+        const module = await compilePreview(preview.source);
         if (!cancelled) {
           setComponent(() => module.default);
         }
-      },
-      (cause: unknown) => {
-        if (!cancelled) {
-          setError(cause instanceof Error ? cause : new Error(String(cause)));
+      } catch (cause) {
+        if (cancelled) {
+          return;
         }
-      },
-    );
+        if (cause instanceof ApiError && cause.status === 404) {
+          setMissing(true);
+        } else {
+          setFailure(cause instanceof Error ? cause : new Error(String(cause)));
+        }
+      }
+    }
+    void load();
     return () => {
       cancelled = true;
     };
-  }, [load]);
+  }, [id]);
 
-  if (error) {
-    throw error;
+  if (missing) {
+    return <MissingPreview id={id} embed />;
   }
-
+  if (failure) {
+    throw failure;
+  }
   if (!Component) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-white">
@@ -47,14 +68,10 @@ function LazyPreview({ load }: { load: () => Promise<PreviewModule> }) {
 }
 
 export function EmbedPreview({ id }: { id: string }) {
-  const preview = getPreview(id);
-  if (!preview) {
-    return <MissingPreview id={id} embed />;
-  }
   return (
     <div className="min-h-screen bg-white">
       <ErrorBoundary key={id} file={`previews/${id}.tsx`}>
-        <LazyPreview load={preview.load} />
+        <LazyPreview id={id} />
       </ErrorBoundary>
     </div>
   );

@@ -14,7 +14,7 @@ export function NotFoundPage() {
           Head back to the gallery to browse every preview in the lab.
         </p>
         <a
-          href="#/"
+          href="/"
           className="mt-6 inline-flex h-11 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
         >
           <ArrowLeftIcon />
@@ -65,7 +65,7 @@ export function MissingPreview({
         </code>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
           <a
-            href="#/"
+            href="/"
             className="inline-flex h-11 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
           >
             <ArrowLeftIcon />

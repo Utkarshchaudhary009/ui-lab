@@ -1,9 +1,10 @@
 # UI Lab
 
-A local workbench for drafting UI components and seeing them instantly. Drop a React file in
-`previews/`, save, and it appears in a live gallery at `http://localhost:5173`. Built for AI agents
-and humans to create, inspect, rename, and delete throwaway UI previews without touching the real
-app.
+A fast workbench for drafting UI components and seeing them instantly, locally or hosted. AI agents
+and humans publish React components; each one gets a live URL they can open, inspect at mobile,
+tablet, and desktop widths, rename, and delete without touching the real app.
+
+Production: <https://ui-lab-psi.vercel.app>
 
 ## Quick start
 
@@ -21,10 +22,9 @@ One file per preview in `previews/<id>.tsx`. Default-export a React component; o
 
 ```tsx
 // previews/pricing-card.tsx
-import type { PreviewMeta } from "../src/lab/preview-types";
-
-export const meta: PreviewMeta = {
+export const meta = {
   title: "Pricing card",
+  description: "Plan card with billing toggle",
   tags: ["marketing", "card"],
 };
 
@@ -40,41 +40,127 @@ export default function Preview() {
 The file name is the preview id. It updates live on save. Errors show inside the preview with the
 stack trace, so a broken component never takes down the gallery.
 
-## Let an AI agent manage it
+## Publish to the hosted lab
 
-Give the agent the repo and this prompt:
+The hosted lab stores previews in the public repo's `lab-data` branch, so publishing is instant and
+does not trigger a redeploy. Each preview gets a stable URL:
 
-> Create UI previews in `previews/<id>.tsx` with a default-exported React component and `meta`.
-> Use `bun run lab` to list, create, rename, and delete previews. Check `http://localhost:5173/#/p/<id>`.
+- View: `https://<lab-host>/p/<id>`
+- Standalone embed: `https://<lab-host>/embed/<id>`
 
-CLI commands (non-interactive, safe for scripts):
+Set your lab URL and write token (use the values from the deployed project; the local checkout keeps
+yours in `.env.local`):
 
 ```bash
-bun run lab list                 # list previews (add --json for machine output)
-bun run lab new "Hero section"   # scaffold previews/hero-section.tsx
-bun run lab new "Pricing" --tags pricing,card
-bun run lab rename hero-section "Landing hero"
-bun run lab rm hero-section      # delete old previews
-bun run lab open hero-section    # print the preview URL
+export UI_LAB_URL=https://ui-lab-psi.vercel.app
+export UI_LAB_TOKEN=lab_...
 ```
 
-You can also delete and create previews from the browser UI (dev server only).
+Publish or update a component file:
+
+```bash
+bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card
+# prints: Published previews/pricing-card.tsx
+#         Open https://<lab-host>/p/pricing-card
+
+bun run lab publish ./card.tsx --id pricing-card   # update that preview's source
+```
+
+`publish` reads `meta` from the source when `--title`, `--description`, or `--tags` are omitted. Pass
+`--id` to update an existing preview; omit it to create a new one. Previews can import `react` and
+`lucide-react`, and use any Tailwind CSS classes (compiled in the browser at view time).
+
+## Let an AI agent manage it
+
+Give an agent the hosted URL, token, and this prompt:
+
+> Publish UI previews to UI Lab with `bun run lab publish ./file.tsx --title "..." --tags a,b` using
+> the `UI_LAB_URL` and `UI_LAB_TOKEN` environment variables. Reply with the printed `Open` URL. Use
+> `bun run lab get <id>` to read a preview and `bun run lab rm <id>` to clean up old experiments.
+> Previews default-export a React component, may export `meta` (title, description, tags), and can
+> import `react` and `lucide-react`.
+
+Remote CLI commands (all non-interactive; add `--json` for machine output):
+
+```bash
+bun run lab list
+bun run lab list --json
+bun run lab get pricing-card
+bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card
+bun run lab publish ./card.tsx --id pricing-card
+bun run lab rename pricing-card "Plans and pricing"
+bun run lab rm pricing-card
+bun run lab open pricing-card
+```
+
+Local-only commands edit `previews/*.tsx` directly:
+
+```bash
+bun run lab list
+bun run lab new "Hero section" --tags landing
+bun run lab publish ./card.tsx --id hero-section
+bun run lab rename hero-section "Landing hero"
+bun run lab rm hero-section
+```
+
+## HTTP API
+
+Replace `<lab-host>` and set `UI_LAB_TOKEN` for mutations. Reads are public; writes need
+`Authorization: Bearer $UI_LAB_TOKEN`. All responses are JSON.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/lab/config` | `{ "requiresAuth": true }` |
+| `GET` | `/api/lab/previews` | `{ "previews": [{ id, title, description?, tags, file, updatedAt, url }] }` |
+| `POST` | `/api/lab/previews` | Create; body `{ title?, description?, tags?, source?, id? }` |
+| `GET` | `/api/lab/previews/:id` | `{ "preview": { ..., source, url } }` |
+| `PUT` | `/api/lab/previews/:id` | Update any of `{ title, description, tags, source }`; `description: ""` clears |
+| `DELETE` | `/api/lab/previews/:id` | Delete |
+
+```bash
+# Publish a component and get its URL
+jq -n --rawfile source ./card.tsx \
+  '{ title: "Pricing card", tags: ["marketing", "card"], source: $source }' |
+  curl -fsS -X POST "$UI_LAB_URL/api/lab/previews" \
+    -H "Authorization: Bearer $UI_LAB_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d @-
+
+# List, inspect, update, delete
+curl -fsS "$UI_LAB_URL/api/lab/previews"
+curl -fsS "$UI_LAB_URL/api/lab/previews/pricing-card"
+curl -fsS -X PUT "$UI_LAB_URL/api/lab/previews/pricing-card" \
+  -H "Authorization: Bearer $UI_LAB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Pricing v2"}'
+curl -fsS -X DELETE "$UI_LAB_URL/api/lab/previews/pricing-card" \
+  -H "Authorization: Bearer $UI_LAB_TOKEN"
+```
 
 ## How it works
 
-- **Vite 8 + React 19 + Tailwind 4** for instant startup and HMR.
-- **File-based registry**: `import.meta.glob` discovers every `previews/*.tsx`.
-- **Isolated iframes**: previews render in same-origin iframes so Tailwind breakpoints (`sm:`,
-  `md:`, `lg:`) react to the chosen viewport, not the browser window.
+- **Vite 8 + React 19 + Tailwind 4** for local dev; the production build is hosted on Vercel.
+- **Runtime TSX**: preview sources are fetched from `/api/lab/previews/:id`, compiled in the browser
+  with `sucrase`, and evaluated with a tiny import map (`react`, `lucide-react`). `@tailwindcss/browser`
+  compiles the preview's utility classes in production.
+- **Isolated iframes**: previews render in same-origin iframes so Tailwind breakpoints (`sm:`, `md:`,
+  `lg:`) react to the chosen viewport, not the browser window.
 - **Viewport switcher**: Mobile (390px), Tablet (768px), Desktop (1280px), and Full width.
-- **Dev API**: `GET/POST/DELETE /api/lab/previews` powers in-browser create and delete.
+- **Hosted storage**: `server/github-store.ts` keeps the catalog in `lab.json` on the `lab-data`
+  branch of `LAB_GITHUB_REPO`; `api/lab/*` exposes CRUD with bearer-token auth via `LAB_WRITE_TOKEN`.
+- **Self-hosted env**: `LAB_GITHUB_REPO`, `LAB_GITHUB_TOKEN`, optional `LAB_DATA_BRANCH` (default
+  `lab-data`) and `LAB_DATA_PATH` (default `lab.json`), and `LAB_WRITE_TOKEN`. Vercel deploys are
+  disabled for the `lab-data` branch in `vercel.json`.
+- **Browser editing**: on the hosted lab, click **Add token** and paste `UI_LAB_TOKEN` to create and
+  delete previews from the gallery. Use **Change token** to replace or remove a rejected token; the
+  token stays in that browser's localStorage.
 
 ## Scripts
 
 | Command | Purpose |
 | --- | --- |
 | `bun run dev` | Start the lab on port 5173 |
-| `bun run lab ...` | CLI for preview CRUD |
+| `bun run lab ...` | CLI for local or hosted preview CRUD |
 | `bun run build` | Typecheck and build production bundle |
 | `bun run lint` | Biome lint and format check |
 | `bun run typecheck` | TypeScript check |

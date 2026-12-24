@@ -6,14 +6,17 @@ import { humanizeId, slugify } from "../src/lab/text";
 import {
   createPreview,
   deletePreview,
+  getPreview,
   LabError,
   listPreviews,
   normalizeTags,
   normalizeTitle,
   parsePreviewMeta,
   previewPath,
+  publishPreview,
   renamePreview,
   templateFor,
+  updatePreview,
 } from "./lab-store";
 
 const dirs: string[] = [];
@@ -161,5 +164,55 @@ describe("preview store CRUD", () => {
     const template = templateFor("demo", 'He said "hi"', ["a"]);
     expect(template).toContain('title: "He said \\"hi\\""');
     expect(template).toContain("previews/demo.tsx");
+  });
+
+  test("persists description in templates and lists it", async () => {
+    const dir = await tempDir();
+    const created = await createPreview(
+      { title: "Described", description: "Plans and billing" },
+      dir,
+    );
+    expect(created.description).toBe("Plans and billing");
+    const record = await getPreview(created.id, dir);
+    expect(record.source).toContain('description: "Plans and billing"');
+    expect(record.description).toBe("Plans and billing");
+    expect((await listPreviews(dir))[0]?.description).toBe("Plans and billing");
+    await expect(getPreview("missing", dir)).rejects.toThrow(
+      "Preview not found: missing",
+    );
+  });
+
+  test("publishes source files and updates them in place", async () => {
+    const dir = await tempDir();
+    const source = `export const meta = { title: "Published Card", tags: ["card"] };\nexport default () => <div>One</div>;`;
+    const created = await publishPreview({ source }, dir);
+    expect(created.id).toBe("published-card");
+    expect(created.tags).toEqual(["card"]);
+
+    const updated = await publishPreview(
+      {
+        id: "published-card",
+        title: "Renamed Publish",
+        source: `export const meta = { title: "Published Card", tags: ["card"] };\nexport default () => <div>Two</div>;`,
+      },
+      dir,
+    );
+    expect(updated.id).toBe("published-card");
+    expect(updated.title).toBe("Renamed Publish");
+    expect(updated.source).toContain('title: "Renamed Publish"');
+    expect(updated.source).toContain("Two");
+    expect(await listPreviews(dir)).toHaveLength(1);
+
+    const edited = await updatePreview(
+      "published-card",
+      {
+        title: "Edited Card",
+        source: `export const meta = { title: "Renamed Publish" };\nexport default () => <div>Three</div>;`,
+      },
+      dir,
+    );
+    expect(edited.title).toBe("Edited Card");
+    expect(edited.source).toContain("Three");
+    expect(edited.source).toContain('title: "Edited Card"');
   });
 });

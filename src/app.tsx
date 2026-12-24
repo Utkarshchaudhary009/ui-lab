@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { EmbedPreview } from "./lab/embed-preview";
 import { Gallery } from "./lab/gallery";
 import { PreviewPage } from "./lab/preview-page";
-import { getPreview } from "./lab/registry";
 import { NotFoundPage } from "./lab/status-pages";
 import { useRoute } from "./lab/use-route";
 
@@ -15,15 +14,11 @@ export function App() {
       : route.name;
 
   useEffect(() => {
-    if (route.name === "preview") {
-      const preview = getPreview(route.id);
-      document.title = preview
-        ? `${preview.title} · UI Lab`
-        : "Preview not found · UI Lab";
-    } else if (route.name === "embed") {
+    if (route.name === "embed") {
       document.title = "UI Lab preview";
-    } else {
-      document.title = "UI Lab";
+    } else if (route.name !== "preview") {
+      document.title =
+        route.name === "not-found" ? "Not found · UI Lab" : "UI Lab";
     }
   }, [route]);
 

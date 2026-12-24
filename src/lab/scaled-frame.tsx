@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { embedHash } from "./route";
+import { embedPath } from "./route";
 
 const FRAME_WIDTH = 1280;
 const FRAME_HEIGHT = 800;
@@ -38,7 +38,7 @@ export function ScaledPreview({ id }: { id: string }) {
       ) : null}
       <iframe
         title={`Thumbnail of ${id}`}
-        src={embedHash(id)}
+        src={embedPath(id)}
         tabIndex={-1}
         aria-hidden="true"
         loading="lazy"

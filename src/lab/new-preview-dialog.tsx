@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { createPreview } from "./api";
 import { PlusIcon, XIcon } from "./icons";
-import { previewHash } from "./route";
 
 type NewPreviewDialogProps = {
   onClose: () => void;
@@ -74,20 +74,8 @@ export function NewPreviewDialog({ onClose }: NewPreviewDialogProps) {
     setSubmitting(true);
     setError(null);
     try {
-      const response = await fetch("/api/lab/previews", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, tags }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        id?: string;
-        error?: string;
-      };
-      if (!response.ok || !data.id) {
-        throw new Error(data.error ?? "Could not create preview.");
-      }
-      window.location.hash = previewHash(data.id);
-      window.location.reload();
+      const preview = await createPreview({ title, tags });
+      window.location.assign(preview.url);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not create preview.",
@@ -119,8 +107,7 @@ export function NewPreviewDialog({ onClose }: NewPreviewDialogProps) {
               New preview
             </h2>
             <p className="mt-0.5 text-sm text-slate-500">
-              Creates a starter file in{" "}
-              <code className="font-mono text-[13px]">previews/</code>.
+              Creates a starter preview you can open right away.
             </p>
           </div>
           <button

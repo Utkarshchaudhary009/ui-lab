@@ -17,5 +17,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "bun", "vite/client"]
   },
-  "include": ["src", "previews", "scripts", "vite.config.ts"]
+  "include": ["src", "previews", "scripts", "server", "api", "vite.config.ts"]
 }
