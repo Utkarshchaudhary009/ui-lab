@@ -35,8 +35,7 @@
       ],
       "source": "export const meta = { title: \"Renamed Smoke\", description: \"Updated\", tags: [\"smoke\", \"v2\"] };\nexport default () => <div className=\"p-8 text-2xl font-bold text-emerald-600\">Smoke v2</div>;\n",
       "createdAt": "2026-12-24T11:45:00.799Z",
-      "updatedAt": "2026-12-24T11:45:03.250Z",
-      "description": "Updated"
+      "updatedAt": "2026-12-24T11:45:04.704Z"
     }
   }
 }
