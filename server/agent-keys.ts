@@ -1,9 +1,4 @@
-import {
-  createHash,
-  createHmac,
-  randomBytes,
-  timingSafeEqual,
-} from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { MongoClient } from "mongodb";
 import { LabError } from "../src/lab/core.js";
 import { type Authenticate, type AuthUser, bearerToken } from "./auth.js";
@@ -182,10 +177,6 @@ function hmacHash(secret: string, hashSecret: string): string {
   return createHmac("sha256", hashSecret).update(secret).digest("hex");
 }
 
-function legacyHash(secret: string): string {
-  return createHash("sha256").update(secret).digest("hex");
-}
-
 function hashesMatch(expectedHex: string, actualHex: string): boolean {
   if (
     !/^[a-f0-9]{64}$/.test(expectedHex) ||
@@ -206,16 +197,13 @@ function secretMatches(
   if (typeof storedHash !== "string") {
     return false;
   }
-  if (storedHash.startsWith(HASH_PREFIX)) {
-    return hashesMatch(
-      storedHash.slice(HASH_PREFIX.length),
-      hmacHash(secret, hashSecret),
-    );
+  if (!storedHash.startsWith(HASH_PREFIX)) {
+    return false;
   }
-  if (/^[a-f0-9]{64}$/.test(storedHash)) {
-    return hashesMatch(storedHash, legacyHash(secret));
-  }
-  return false;
+  return hashesMatch(
+    storedHash.slice(HASH_PREFIX.length),
+    hmacHash(secret, hashSecret),
+  );
 }
 
 function parseToken(token: string): { id: string; secret: string } | null {
