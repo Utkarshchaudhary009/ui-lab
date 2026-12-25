@@ -1,0 +1,310 @@
+namespace uilab.upgrade
+
+
+pub const RELEASE_BASE_URL: str = "https://github.com/Utkarshchaudhary009/ui-lab/releases/latest/download"
+
+@derive(std.Json)
+pub struct UpgradeResult {
+    pub path: str
+    pub sha256: str
+}
+
+pub struct ReleaseDownload {
+    pub bytes: Vec<u8>
+    pub checksum: str
+}
+
+priv fn asset_for(linux: bool, macos: bool, arch: Option<std.os.CpuArch>) -> Option<str> {
+    let suffix: str = match arch {
+        .Some(.X86_64) => "x64",
+        .Some(.Aarch64) => "arm64",
+        .None => return Option.None,
+    }
+    if linux {
+        Option.Some("uilab-linux-${suffix}")
+    } else if macos {
+        if arch == Option.Some(.Aarch64) {
+            Option.Some("uilab-macos-arm64")
+        } else {
+            Option.None
+        }
+    } else {
+        Option.None
+    }
+}
+
+pub fn current_asset() -> Option<str> needs { std.sys.Env } {
+    let arch: Option<std.os.CpuArch> = std.os.host_arch()
+    if std.os.linux() {
+        asset_for(true, false, arch)
+    } else if std.os.macos() {
+        asset_for(false, true, arch)
+    } else {
+        Option.None
+    }
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        Option.Some(b - 48u8)
+    } else if b >= 97u8 && b <= 102u8 {
+        Option.Some(b - 87u8)
+    } else if b >= 65u8 && b <= 70u8 {
+        Option.Some(b - 55u8)
+    } else {
+        Option.None
+    }
+}
+
+fn is_sha256_hex(value: str) -> bool {
+    if value.len() != 64u64 {
+        return false
+    }
+    for i in 0..value.len() {
+        match hex_value(value.byte(i)) {
+            .Some(_) => (),
+            .None => return false,
+        }
+    }
+    true
+}
+
+pub fn parse_checksum(raw: str) -> Option<str> {
+    for line in raw.split("\n") {
+        let trimmed: str = line.trim()
+        if trimmed.len() == 0u64 {
+            continue
+        }
+        let parts: Vec<str> = trimmed.split_whitespace()
+        if parts.len() == 0u64 {
+            continue
+        }
+        let token: str = parts[0u64]
+        if is_sha256_hex(token) {
+            return Option.Some(std.text.ascii_lower_str(token))
+        }
+        return Option.None
+    }
+    Option.None
+}
+
+pub fn fetch_release(base: str, asset: str) -> ReleaseDownload needs { http.Client } fails { uilab.error.CliError } {
+    let root: str = uilab.text.strip_trailing_slashes(base)
+    let checksum_text: str = uilab.client.fetch_text("${root}/${asset}.sha256")?
+    let expected: str = match parse_checksum(checksum_text) {
+        .Some(value) => value,
+        .None => fail uilab.error.runtime("Release checksum file is malformed; upgrade aborted."),
+    }
+    let bytes: Vec<u8> = uilab.client.fetch_bytes("${root}/${asset}")?
+    let actual: str = std.text.ascii_lower_str(uilab.text.hex(std.crypto.sha256(bytes)))
+    if actual != expected {
+        fail uilab.error.runtime("Downloaded binary checksum did not match; upgrade aborted.")
+    }
+    ReleaseDownload { bytes, checksum: actual }
+}
+
+fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn install_binary(path: str, bytes: [u8]) needs { std.sys.Fs } fails { uilab.error.CliError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(path)
+    let temp = "${path}.${pid}.${nonce}.tmp"
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 493u32)?
+    } catch {
+        _ => fail uilab.error.runtime("Could not create a temporary executable beside ${path}."),
+    }
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch {
+        _ => {
+            std.sys.Fs.close_quiet(move fd)
+            let _ = remove_quiet(temp)
+            fail uilab.error.runtime("Could not write the new executable to ${path}.")
+        },
+    }
+    try {
+        std.sys.Fs.close(move fd)?
+    } catch {
+        _ => {
+            let _ = remove_quiet(temp)
+            fail uilab.error.runtime("Could not write the new executable to ${path}.")
+        },
+    }
+    try {
+        std.sys.Fs.rename(temp, path)?
+    } catch {
+        _ => {
+            let _ = remove_quiet(temp)
+            fail uilab.error.runtime("Could not replace ${path}. Reinstall with the install script.")
+        },
+    }
+}
+
+fn env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                Option.Some(value.clone())
+            } else {
+                Option.None
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+pub fn executable_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.linux() {
+        let linked: Option<str> = try {
+            Option.Some(std.sys.Fs.read_link("/proc/self/exe")?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match linked {
+            .Some(path) => return Option.Some(path),
+            .None => (),
+        }
+    }
+    let argv0: str = match std.os.argv0_bytes() {
+        .Some(bytes) => bytes.into_str() ?? "",
+        .None => "",
+    }
+    if argv0.len() == 0u64 {
+        return Option.None
+    }
+    if argv0.contains("/") {
+        return Option.Some(argv0)
+    }
+    match env_nonempty("PATH") {
+        .Some(path_env) => find_in_path(argv0, path_env),
+        .None => Option.None,
+    }
+}
+
+fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if st.kind != .File {
+        return false
+    }
+    (st.mode & 73u16) != 0u16
+}
+
+pub fn find_in_path(name: str, path_env: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path_env.split(":") {
+        let entry: str = if dir.len() == 0u64 { "." } else { dir.clone() }
+        let candidate: str = std.path.join(entry, name)
+        if is_executable_file(candidate) {
+            return Option.Some(candidate)
+        }
+    }
+    Option.None
+}
+
+pub fn upgrade(base: str) -> UpgradeResult needs { http.Client, std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
+    let asset: str = match current_asset() {
+        .Some(value) => value,
+        .None => fail uilab.error.runtime("Unsupported platform for self-upgrade. Reinstall with the install script."),
+    }
+    let path: str = match executable_path() {
+        .Some(value) => value,
+        .None => fail uilab.error.runtime("Could not determine where uilab is installed. Reinstall with the install script."),
+    }
+    let download: ReleaseDownload = fetch_release(base, asset)?
+    let ReleaseDownload { bytes, checksum } = download
+    install_binary(path, bytes)?
+    UpgradeResult { path, sha256: checksum }
+}
+
+test "asset names by platform and architecture" {
+    assert asset_for(true, false, Option.Some(.X86_64)) == .Some("uilab-linux-x64")
+    assert asset_for(true, false, Option.Some(.Aarch64)) == .Some("uilab-linux-arm64")
+    assert asset_for(false, true, Option.Some(.X86_64)) == .None
+    assert asset_for(false, true, Option.Some(.Aarch64)) == .Some("uilab-macos-arm64")
+    assert asset_for(false, false, Option.Some(.X86_64)) == .None
+    assert asset_for(true, false, Option.None) == .None
+}
+
+test "checksum parser accepts hash files" {
+    let hash: str = uilab.text.hex(std.crypto.sha256(std.bytes.of_str("hello")))
+    assert parse_checksum("${hash}  uilab-linux-x64\n") == .Some(hash.clone())
+    assert parse_checksum(hash) == .Some(hash.clone())
+    assert parse_checksum("not-a-hash") == .None
+    assert parse_checksum("") == .None
+}
+
+test "fetch release verifies checksum" {
+    provide { http.Client.Stub(.empty()) } {
+        let hash: str = uilab.text.hex(std.crypto.sha256(std.bytes.of_str("hello")))
+        http.ClientStubCtrl.on_get("/uilab-linux-x64.sha256", 200u16, "${hash}  uilab-linux-x64\n")
+        let data: Vec<u8> = std.bytes.of_str("hello")
+        http.ClientStubCtrl.on_bytes(http.Method.Get, http.StubMatch.Exact { path: "/uilab-linux-x64" }, 200u16, data)
+        let download: ReleaseDownload = fetch_release("https://downloads.example/", "uilab-linux-x64")?
+        assert download.checksum == hash
+        assert download.bytes.len() == 5u64
+        assert download.bytes[0u64] == 104u8
+    }
+}
+
+test "fetch release rejects a mismatched checksum" {
+    provide { http.Client.Stub(.empty()) } {
+        let wrong: str = uilab.text.hex(std.crypto.sha256(std.bytes.of_str("bye")))
+        http.ClientStubCtrl.on_get("/uilab-linux-x64.sha256", 200u16, "${wrong}  uilab-linux-x64\n")
+        let data: Vec<u8> = std.bytes.of_str("hello")
+        http.ClientStubCtrl.on_bytes(http.Method.Get, http.StubMatch.Exact { path: "/uilab-linux-x64" }, 200u16, data)
+        let caught: Option<uilab.error.CliError> = try {
+            let _ = fetch_release("https://downloads.example/", "uilab-linux-x64")?
+            Option.None
+        } catch {
+            e => Option.Some(e),
+        }
+        match caught {
+            .Some(e) => assert e.message == "Downloaded binary checksum did not match; upgrade aborted.",
+            .None => assert false,
+        }
+    }
+}
+
+test "install binary replaces the target atomically" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bin")?
+        install_binary("/bin/uilab", std.bytes.of_str("hello"))?
+        assert std.sys.Fs.exists("/bin/uilab")? == true
+        assert std.sys.Fs.read_text("/bin/uilab")? == "hello"
+    }
+}
+
+test "find in path skips directories and non-executable files" {
+    provide { std.sys.SystemFs } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("/tmp/uilab-find")
+        let root = "/tmp/uilab-find-${pid}-${nonce}"
+        std.sys.Fs.make_dir_all("${root}/noexec/uilab")?
+        std.sys.Fs.make_dir_all("${root}/nonexec")?
+        std.sys.write_text("${root}/nonexec/uilab", "#!/bin/sh\n")?
+        std.sys.Fs.make_dir_all("${root}/good")?
+        let good = "${root}/good/uilab"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(good), .CreateNew, 493u32)?
+        let wrote: bool = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str("bin"))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        std.sys.Fs.close(move fd)?
+        assert wrote == true
+        assert find_in_path("uilab", "${root}/noexec:${root}/nonexec:${root}/good") == .Some(good)
+        assert find_in_path("missing", "${root}/noexec:${root}/good") == .None
+        std.sys.Fs.remove_tree(root)?
+    }
+}

@@ -8,22 +8,31 @@ A preview is one TSX source with a default-exported React component and optional
 ## Workflow
 
 1. Local dev: `bun run dev` (port 5173) and edit `previews/<id>.tsx`; it hot-reloads.
-2. Hosted: create an agent key in the hosted gallery (**Sign in** → **Agent keys**), set
-   `UI_LAB_URL` and `UI_LAB_TOKEN`, then
-   `bun run lab publish ./component.tsx --title "Name" --tags a,b`. Agent keys are UI Lab's own
-   per-user hashed tokens stored in MongoDB, so revocation is immediate.
-3. Share the printed URL: `<lab-host>/p/<id>`; standalone embed: `<lab-host>/embed/<id>`.
-4. Read back with `bun run lab get <id>`; search or filter with
-   `bun run lab list --search "hero" --tag landing --mine`; clean up old experiments with
-   `bun run lab rm <id>`.
+2. Hosted fast path: install `curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh` and
+   `export PATH="$HOME/.local/bin:$PATH"`, create an agent key in the hosted gallery (**Sign in** →
+   **Agent keys**), run `uilab login <token>`, then
+   `uilab publish ./component.tsx --title "Name" --tags a,b`. `uilab upgrade` updates the binary;
+   `--url`/`UI_LAB_URL` and `--token`/`UI_LAB_TOKEN` override saved defaults.
+3. Repo CLI fallback: set `UI_LAB_URL` and `UI_LAB_TOKEN`, then
+   `bun run lab publish ./component.tsx --title "Name" --tags a,b`; local mode edits
+   `previews/*.tsx` without a hosted lab. Agent keys are UI Lab's own per-user hashed tokens stored
+   in MongoDB, so revocation is immediate.
+4. Share the printed URL: `<lab-host>/p/<id>`; standalone embed: `<lab-host>/embed/<id>`.
+5. Read back with `uilab get <id>` or `bun run lab get <id>`; search or filter with
+   `uilab list --search "hero" --tag landing --mine`; clean up old experiments with `uilab rm <id>`.
 
-## CLI (`bun run lab`)
+## CLI
 
-- Remote (when `UI_LAB_URL` or `--url` is set): `list [--search text] [--tag a,b] [--mine]`,
-  `get <id>`, `publish <file> [--id id]`, `new <title>`, `rename <id> <title>`, `rm <id>`,
-  `open <id>`.
-- Local (default): same commands against `previews/<id>.tsx`, plus `new` scaffolds a starter file.
-- Add `--json` for machine output. Previews cannot import arbitrary packages at runtime.
+- Standalone `uilab` (Blood source in `cli/`, released by `.github/workflows/cli.yml` to the latest
+  GitHub Release, installed by `public/install.sh`): `login <token>`, `logout`,
+  `list [--search text] [--tag a,b] [--mine]`, `get <id>`, `publish <file> [--id id]`, `new <title>`,
+  `rename <id> <title>`, `rm <id>`, `open <id>`, `upgrade`, `version`, `help`. Defaults to the hosted
+  lab and saves the token in `~/.config/ui-lab/uilab.config.json` (mode `0600`), or
+  `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute.
+- Repo `bun run lab` (remote when `UI_LAB_URL` or `--url` is set): same CRUD commands; local by
+  default against `previews/<id>.tsx`, and `new` scaffolds a starter file.
+- Add `--json` for machine output (`list`, `get`, `publish`, `new`, `rename`, `rm`, `login`, `logout`,
+  `open`, `upgrade`). Previews cannot import arbitrary packages at runtime.
 
 ## Architecture
 

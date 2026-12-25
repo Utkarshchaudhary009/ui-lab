@@ -1,0 +1,337 @@
+namespace uilab.client
+
+
+pub const UNAUTHORIZED: str = "Agent key required or invalid. Create one under Agent keys in the gallery, then run: uilab login <token>"
+
+pub struct Reply {
+    pub status: u16
+    pub body: str
+}
+
+pub struct UpsertResult {
+    pub preview: uilab.model.Record
+    pub created: bool
+}
+
+priv fn build_request(
+    method: http.Method,
+    url: str,
+    token: str,
+    payload: Option<str>,
+) -> http.ClientRequest fails { uilab.error.CliError } {
+    try {
+        let req = http.ClientRequest.new(method, url)
+        if token.len() > 0u64 {
+            req = req.with_bearer(token)?
+        }
+        req = req.with_header("Accept", "application/json")?
+        match payload {
+            .Some(body) => {
+                req = req.with_json_body(body)
+            },
+            .None => (),
+        }
+        req
+    } catch {
+        _ => fail uilab.error.runtime("Could not build the request."),
+    }
+}
+
+priv fn execute(req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { uilab.error.CliError } {
+    try {
+        http.execute_with_redirects(req, http.RedirectConfig {})?
+    } catch {
+        e => fail uilab.error.runtime(http.ClientError.describe(e)),
+    }
+}
+
+priv fn api_url(base: str, path: str) -> str {
+    "${uilab.text.strip_trailing_slashes(base)}${path}"
+}
+
+priv fn status_error(status: u16, body: str) -> uilab.error.CliError {
+    if status == 401u16 {
+        return uilab.error.runtime(UNAUTHORIZED)
+    }
+    let fallback: str = "Request failed (${status})."
+    let parsed: uilab.model.ErrorEnvelope = std.json.decode<uilab.model.ErrorEnvelope>(body) ?? uilab.model.ErrorEnvelope { error: fallback.clone() }
+    let message: str = parsed.error.trim()
+    if message.len() == 0u64 {
+        uilab.error.runtime(fallback)
+    } else {
+        uilab.error.runtime(message)
+    }
+}
+
+priv fn require_ok(reply: Reply) fails { uilab.error.CliError } {
+    if reply.status < 200u16 || reply.status >= 300u16 {
+        fail status_error(reply.status, reply.body)
+    }
+}
+
+pub fn require_status(reply: Reply) fails { uilab.error.CliError } {
+    require_ok(reply)?
+}
+
+priv fn send(
+    method: http.Method,
+    url: str,
+    token: str,
+    payload: Option<str>,
+) -> Reply needs { http.Client } fails { uilab.error.CliError } {
+    let req: http.ClientRequest = build_request(method, url, token, payload)?
+    let res: http.ClientResponse = execute(req)?
+    let body: str = res.text() ?? ""
+    Reply { status: res.status, body }
+}
+
+pub fn list_previews(
+    base: str,
+    token: str,
+    q: Option<str>,
+    tag: Option<str>,
+    mine: bool,
+) -> uilab.model.ListEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let params: Vec<str> = Vec.new()
+    match q {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                params.push("q=${uilab.text.percent_encode(value)}")
+            }
+        },
+        .None => (),
+    }
+    match tag {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                params.push("tag=${uilab.text.percent_encode(value)}")
+            }
+        },
+        .None => (),
+    }
+    if mine {
+        params.push("mine=true")
+    }
+    let path: str = if params.len() > 0u64 {
+        "/api/lab/previews?${std.text.join(params, "&")}"
+    } else {
+        "/api/lab/previews"
+    }
+    let reply: Reply = send(http.Method.Get, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.ListEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn get_preview(base: str, token: str, id: str) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}"
+    let reply: Reply = send(http.Method.Get, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn create_preview(base: str, token: str, body: uilab.model.PublishBody) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let payload: str = std.json.encode<uilab.model.PublishBody>(body)
+    let reply: Reply = send(http.Method.Post, api_url(base, "/api/lab/previews"), token, Option.Some(payload))?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn update_preview(base: str, token: str, id: str, body: uilab.model.PublishBody) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}"
+    let payload: str = std.json.encode<uilab.model.PublishBody>(body)
+    let reply: Reply = send(http.Method.Put, api_url(base, path), token, Option.Some(payload))?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn upsert_preview(base: str, token: str, body: uilab.model.PublishBody) -> UpsertResult needs { http.Client } fails { uilab.error.CliError } {
+    let existing: Option<str> = body.id.clone()
+    match existing {
+        .Some(raw_id) => {
+            let id: str = raw_id.trim().clone()
+            if id.len() == 0u64 {
+                return UpsertResult { preview: create_preview(base, token, body)?.preview, created: true }
+            }
+            let payload: str = std.json.encode<uilab.model.PublishBody>(body)
+            let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}"
+            let reply: Reply = send(http.Method.Put, api_url(base, path), token, Option.Some(payload.clone()))?
+            if reply.status == 404u16 {
+                let created_reply: Reply = send(http.Method.Post, api_url(base, "/api/lab/previews"), token, Option.Some(payload))?
+                require_ok(created_reply)?
+                let envelope = try {
+                    std.json.decode<uilab.model.RecordEnvelope>(created_reply.body)?
+                } catch {
+                    _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+                }
+                return UpsertResult { preview: envelope.preview, created: true }
+            }
+            require_ok(reply)?
+            let envelope = try {
+                std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+            } catch {
+                _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+            }
+            UpsertResult { preview: envelope.preview, created: false }
+        },
+        .None => {
+            let created: uilab.model.RecordEnvelope = create_preview(base, token, body)?
+            UpsertResult { preview: created.preview, created: true }
+        },
+    }
+}
+
+pub fn create_from_title(base: str, token: str, body: uilab.model.NewBody) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let payload: str = std.json.encode<uilab.model.NewBody>(body)
+    let reply: Reply = send(http.Method.Post, api_url(base, "/api/lab/previews"), token, Option.Some(payload))?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn rename_preview(base: str, token: str, id: str, body: uilab.model.RenameBody) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}"
+    let payload: str = std.json.encode<uilab.model.RenameBody>(body)
+    let reply: Reply = send(http.Method.Put, api_url(base, path), token, Option.Some(payload))?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn remove_preview(base: str, token: str, id: str) -> uilab.model.SummaryEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}"
+    let reply: Reply = send(http.Method.Delete, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.SummaryEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn verify_token(base: str, token: str) needs { http.Client } fails { uilab.error.CliError } {
+    let reply: Reply = send(http.Method.Get, api_url(base, "/api/lab/previews?mine=true"), token, Option.None)?
+    require_ok(reply)?
+}
+
+pub fn fetch_text(url: str) -> str needs { http.Client } fails { uilab.error.CliError } {
+    let reply: Reply = send(http.Method.Get, url, "", Option.None)?
+    require_ok(reply)?
+    reply.body
+}
+
+pub fn fetch_bytes(url: str) -> Vec<u8> needs { http.Client } fails { uilab.error.CliError } {
+    let req = try {
+        let r = http.ClientRequest.new(http.Method.Get, url)
+        r = r.with_header("Accept", "application/octet-stream")?
+        r.with_max_response_bytes(134217728u64)
+    } catch {
+        _ => fail uilab.error.runtime("Could not build the download request."),
+    }
+    let res: http.ClientResponse = execute(req)?
+    if res.status < 200u16 || res.status >= 300u16 {
+        let body: str = res.text() ?? ""
+        fail status_error(res.status, body)
+    }
+    let raw = res.bytes()
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_bytes(raw)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "list sends filters and parses summaries" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[{\"id\":\"hero\",\"title\":\"Hero\",\"tags\":[\"landing\"],\"file\":\"previews/hero.tsx\",\"url\":\"https://lab.example/p/hero\",\"canManage\":false}]}")
+        let result = list_previews("https://lab.example/", "", Option.Some("pricing card"), Option.Some("landing"), true)?
+        assert result.previews.len() == 1u64
+        assert result.previews[0u64].id == "hero"
+        assert result.previews[0u64].description == .None
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1u64
+        assert requests[0u64].url == "https://lab.example/api/lab/previews?q=pricing%20card&tag=landing&mine=true"
+    }
+}
+
+test "get parses a source record" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/lab/previews/hero", 200u16, "{\"preview\":{\"id\":\"hero\",\"title\":\"Hero\",\"tags\":[],\"source\":\"export default 1\",\"createdAt\":\"a\",\"updatedAt\":\"b\",\"file\":\"previews/hero.tsx\",\"url\":\"https://lab.example/p/hero\",\"canManage\":true}}")
+        let result = get_preview("https://lab.example", "", "hero")?
+        assert result.preview.source == "export default 1"
+        assert result.preview.canManage == .Some(true)
+    }
+}
+
+test "upsert falls back to create on 404" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_put("/api/lab/previews/hero", 404u16, "{\"error\":\"Preview not found\"}")
+        http.ClientStubCtrl.on_post("/api/lab/previews", 201u16, "{\"preview\":{\"id\":\"hero\",\"title\":\"Hero\",\"tags\":[],\"source\":\"x\",\"createdAt\":\"a\",\"updatedAt\":\"b\",\"file\":\"previews/hero.tsx\",\"url\":\"https://lab.example/p/hero\",\"canManage\":true}}")
+        let body = uilab.model.PublishBody { id: Option.Some("hero"), title: Option.Some("Hero"), source: "x" }
+        let result = upsert_preview("https://lab.example", "uilab_abc_secret", body)?
+        assert result.created == true
+        assert result.preview.id == "hero"
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}
+
+test "upsert updates existing preview" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_put("/api/lab/previews/hero", 200u16, "{\"preview\":{\"id\":\"hero\",\"title\":\"Hero 2\",\"tags\":[],\"source\":\"x\",\"createdAt\":\"a\",\"updatedAt\":\"b\",\"file\":\"previews/hero.tsx\",\"url\":\"https://lab.example/p/hero\",\"canManage\":true}}")
+        let body = uilab.model.PublishBody { id: Option.Some("hero"), source: "x" }
+        let result = upsert_preview("https://lab.example", "uilab_abc_secret", body)?
+        assert result.created == false
+        assert result.preview.title == "Hero 2"
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "unauthorized response has an actionable message" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/lab/previews", 401u16, "{\"error\":\"Sign in required\"}")
+        let caught: Option<uilab.error.CliError> = try {
+            let _ = list_previews("https://lab.example", "", Option.None, Option.None, false)?
+            Option.None
+        } catch {
+            e => Option.Some(e),
+        }
+        match caught {
+            .Some(e) => {
+                assert e.exit_code == 1u8
+                assert e.message == UNAUTHORIZED
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "fetch bytes returns the raw body" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_bytes(http.Method.Get, http.StubMatch.Exact { path: "/uilab-linux-x64" }, 200u16, [1u8, 2u8, 3u8])
+        let data = fetch_bytes("https://downloads.example/uilab-linux-x64")?
+        assert data.len() == 3u64
+        assert data[0u64] == 1u8
+        assert data[2u64] == 3u8
+    }
+}
