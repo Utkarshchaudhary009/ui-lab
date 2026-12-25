@@ -1,0 +1,95 @@
+namespace uilab.model
+
+@derive(std.Json)
+pub struct Summary {
+    pub id: str
+    pub title: str
+    @std.Json(omit_empty)
+    pub description: Option<str> = Option.None
+    pub tags: Vec<str>
+    pub file: str
+    @std.Json(omit_empty)
+    pub updatedAt: Option<str> = Option.None
+    pub url: str
+    @std.Json(omit_empty)
+    pub canManage: Option<bool> = Option.None
+}
+
+@derive(std.Json)
+pub struct Record {
+    pub id: str
+    pub title: str
+    @std.Json(omit_empty)
+    pub description: Option<str> = Option.None
+    pub tags: Vec<str>
+    pub source: str
+    pub createdAt: str
+    pub updatedAt: str
+    pub file: str
+    pub url: str
+    @std.Json(omit_empty)
+    pub canManage: Option<bool> = Option.None
+}
+
+@derive(std.Json)
+pub struct ListEnvelope {
+    pub previews: Vec<Summary>
+}
+
+@derive(std.Json)
+pub struct RecordEnvelope {
+    pub preview: Record
+}
+
+@derive(std.Json)
+pub struct SummaryEnvelope {
+    pub preview: Summary
+}
+
+@derive(std.Json)
+pub struct ErrorEnvelope {
+    pub error: str
+}
+
+@derive(std.Json)
+pub struct PublishBody {
+    @std.Json(omit_empty)
+    pub id: Option<str> = Option.None
+    @std.Json(omit_empty)
+    pub title: Option<str> = Option.None
+    @std.Json(omit_empty)
+    pub description: Option<str> = Option.None
+    @std.Json(omit_empty)
+    pub tags: Option<str> = Option.None
+    pub source: str
+}
+
+@derive(std.Json)
+pub struct NewBody {
+    pub title: str
+    @std.Json(omit_empty)
+    pub tags: Option<str> = Option.None
+}
+
+@derive(std.Json)
+pub struct RenameBody {
+    pub title: str
+}
+
+test "optional request fields are omitted when absent" {
+    let body = PublishBody {
+        id: Option.Some("pricing-card"),
+        title: Option.None,
+        description: Option.None,
+        tags: Option.Some("pricing,card"),
+        source: "export default 1",
+    }
+    assert std.json.encode(body) == "{\"id\":\"pricing-card\",\"tags\":\"pricing,card\",\"source\":\"export default 1\"}"
+}
+
+test "summary decodes without optional fields" {
+    let summary: Summary = std.json.decode<Summary>("{\"id\":\"a\",\"title\":\"A\",\"tags\":[],\"file\":\"previews/a.tsx\",\"url\":\"https://x/p/a\",\"canManage\":false}")?
+    assert summary.description == .None
+    assert summary.updatedAt == .None
+    assert summary.canManage == .Some(false)
+}

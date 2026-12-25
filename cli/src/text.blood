@@ -1,0 +1,85 @@
+namespace uilab.text
+
+pub fn hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        let hi: u8 = b / 16u8
+        let lo: u8 = b % 16u8
+        out.push_byte(if hi < 10u8 { hi + 48u8 } else { hi + 87u8 })
+        out.push_byte(if lo < 10u8 { lo + 48u8 } else { lo + 87u8 })
+    }
+    out.to_str() ?? ""
+}
+
+fn is_unreserved(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) ||
+        (b >= 97u8 && b <= 122u8) ||
+        (b >= 48u8 && b <= 57u8) ||
+        b == 45u8 ||
+        b == 46u8 ||
+        b == 95u8 ||
+        b == 126u8
+}
+
+pub fn percent_encode(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    for i in 0..value.len() {
+        let b: u8 = value.byte(i)
+        if is_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            let hi: u8 = b / 16u8
+            let lo: u8 = b % 16u8
+            out.push_byte(if hi < 10u8 { hi + 48u8 } else { hi + 55u8 })
+            out.push_byte(if lo < 10u8 { lo + 48u8 } else { lo + 55u8 })
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn strip_trailing_slashes(raw: str) -> str {
+    let out: str = raw.trim().clone()
+    while out.len() > 0u64 && out.ends_with("/") {
+        out = out[..out.len() - 1u64].clone()
+    }
+    out
+}
+
+pub fn pad_right(value: str, width: u64) -> str {
+    let out: str = value.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+pub fn ensure_newline(value: str) -> str {
+    if value.ends_with("\n") {
+        value.clone()
+    } else {
+        "${value}\n"
+    }
+}
+
+test "percent encoding escapes reserved bytes" {
+    assert percent_encode("a b/c?d=e&f") == "a%20b%2Fc%3Fd%3De%26f"
+    assert percent_encode("pricing-card_1.0~") == "pricing-card_1.0~"
+}
+
+test "hex formats lowercase digest" {
+    assert hex([0u8, 15u8, 16u8, 255u8]) == "000f10ff"
+}
+
+test "strip trailing slashes" {
+    assert strip_trailing_slashes(" https://ui-lab.example/// ") == "https://ui-lab.example"
+    assert strip_trailing_slashes("/") == ""
+}
+
+test "pad right and ensure newline" {
+    assert pad_right("abc", 5u64) == "abc  "
+    assert pad_right("abcdef", 3u64) == "abcdef"
+    assert ensure_newline("x") == "x\n"
+    assert ensure_newline("x\n") == "x\n"
+}

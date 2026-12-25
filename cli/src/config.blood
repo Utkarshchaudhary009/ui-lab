@@ -1,0 +1,264 @@
+namespace uilab.config
+
+
+pub const DEFAULT_URL: str = "https://ui-lab-psi.vercel.app"
+
+@derive(std.Json)
+pub struct Config {
+    @std.Json(omit_empty)
+    pub token: Option<str> = Option.None
+    @std.Json(omit_empty)
+    pub url: Option<str> = Option.None
+}
+
+pub struct Session {
+    pub url: str
+    pub token: str
+}
+
+pub fn config_path() -> Option<str> needs { std.sys.Env } {
+    match env_nonempty("XDG_CONFIG_HOME") {
+        .Some(xdg) => {
+            if xdg.starts_with("/") {
+                return Option.Some(std.path.join(xdg, "ui-lab/uilab.config.json"))
+            }
+        },
+        .None => (),
+    }
+    match env_nonempty("HOME") {
+        .Some(home) => Option.Some(std.path.join(home, ".config/ui-lab/uilab.config.json")),
+        .None => Option.None,
+    }
+}
+
+fn env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                Option.Some(value.clone())
+            } else {
+                Option.None
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+fn exists_safe(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn load() -> Config needs { std.sys.Env, std.sys.Fs } {
+    match config_path() {
+        .Some(path) => {
+            if !exists_safe(path) {
+                return Config {}
+            }
+            let raw: str = std.sys.Fs.read_text(path) ?? ""
+            if raw.len() == 0u64 {
+                Config {}
+            } else {
+                std.json.decode<Config>(raw) ?? Config {}
+            }
+        },
+        .None => Config {},
+    }
+}
+
+fn write_private(path: str, data: str) needs { std.sys.Fs } fails { uilab.error.CliError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(path)
+    let temp = "${path}.${pid}.${nonce}.tmp"
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 384u32)?
+    } catch {
+        _ => fail uilab.error.io("Could not create config file"),
+    }
+    try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(data))?
+    } catch {
+        _ => {
+            std.sys.Fs.close_quiet(move fd)
+            let _ = remove_quiet(temp)
+            fail uilab.error.io("Could not write config file")
+        },
+    }
+    try {
+        std.sys.Fs.close(move fd)?
+    } catch {
+        _ => {
+            let _ = remove_quiet(temp)
+            fail uilab.error.io("Could not write config file")
+        },
+    }
+    try {
+        std.sys.Fs.rename(temp, path)?
+    } catch {
+        _ => {
+            let _ = remove_quiet(temp)
+            fail uilab.error.io("Could not save config file")
+        },
+    }
+}
+
+pub fn save(config: Config) needs { std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
+    match config_path() {
+        .Some(path) => {
+            let dir: str = std.path.parent(path) ?? ""
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+            } catch {
+                _ => fail uilab.error.io("Could not create config directory"),
+            }
+            let raw: str = std.json.encode<Config>(config)
+            write_private(path, "${raw}\n")?
+        },
+        .None => fail uilab.error.runtime("HOME is not set; cannot locate the config file."),
+    }
+}
+
+pub fn clear() needs { std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
+    match config_path() {
+        .Some(path) => {
+            if exists_safe(path) {
+                try {
+                    std.sys.Fs.remove(path)?
+                } catch {
+                    _ => fail uilab.error.io("Could not remove config file"),
+                }
+            }
+        },
+        .None => (),
+    }
+}
+
+pub fn resolve(url_flag: Option<str>, token_flag: Option<str>) -> Session needs { std.sys.Env, std.sys.Fs } {
+    let stored: Config = load()
+    let flag_url: Option<str> = match url_flag {
+        .Some(raw) => {
+            let value: str = uilab.text.strip_trailing_slashes(raw)
+            if value.len() > 0u64 {
+                Option.Some(value)
+            } else {
+                Option.None
+            }
+        },
+        .None => match env_nonempty("UI_LAB_URL") {
+            .Some(raw) => {
+                let cleaned: str = uilab.text.strip_trailing_slashes(raw)
+                if cleaned.len() > 0u64 {
+                    Option.Some(cleaned)
+                } else {
+                    Option.None
+                }
+            },
+            .None => Option.None,
+        },
+    }
+    let url: str = match flag_url {
+        .Some(value) => value,
+        .None => match stored.url {
+            .Some(value) => {
+                let cleaned: str = uilab.text.strip_trailing_slashes(value)
+                if cleaned.len() > 0u64 {
+                    cleaned
+                } else {
+                    DEFAULT_URL.clone()
+                }
+            },
+            .None => DEFAULT_URL.clone(),
+        },
+    }
+    let flag_token: Option<str> = match token_flag {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                Option.Some(value.clone())
+            } else {
+                Option.None
+            }
+        },
+        .None => env_nonempty("UI_LAB_TOKEN"),
+    }
+    let token: str = match flag_token {
+        .Some(value) => value,
+        .None => match stored.token {
+            .Some(value) => value.trim().clone(),
+            .None => "",
+        },
+    }
+    Session { url, token }
+}
+
+test "config path prefers absolute XDG_CONFIG_HOME" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/tmp/xdg")
+        assert config_path() == .Some("/tmp/xdg/ui-lab/uilab.config.json")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative")
+        assert config_path() == .Some("/home/tester/.config/ui-lab/uilab.config.json")
+        std.sys.Env.Test.set("HOME", "")
+        assert config_path() == .None
+    }
+}
+
+test "resolve uses flag then env then stored then default" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("UI_LAB_URL", "https://env.example/")
+        std.sys.Env.Test.set("UI_LAB_TOKEN", "uilab_env_secret")
+        std.sys.Fs.make_dir_all("/home/tester/.config/ui-lab")?
+        std.sys.write_text("/home/tester/.config/ui-lab/uilab.config.json", "{\"url\":\"https://saved.example\",\"token\":\"uilab_saved_secret\"}")?
+        let s: Session = resolve(Option.Some("https://flag.example/"), Option.Some("uilab_flag_secret"))
+        assert s.url == "https://flag.example"
+        assert s.token == "uilab_flag_secret"
+        let s2: Session = resolve(Option.None, Option.None)
+        assert s2.url == "https://env.example"
+        assert s2.token == "uilab_env_secret"
+        std.sys.Env.Test.set("UI_LAB_URL", "")
+        std.sys.Env.Test.set("UI_LAB_TOKEN", "")
+        let s3: Session = resolve(Option.None, Option.None)
+        assert s3.url == "https://saved.example"
+        assert s3.token == "uilab_saved_secret"
+    }
+}
+
+test "save then load and clear config" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let cfg = Config { token: Option.Some("uilab_abc_secret"), url: Option.Some("https://lab.example") }
+        save(cfg)?
+        let loaded: Config = load()
+        assert loaded.token == .Some("uilab_abc_secret")
+        assert loaded.url == .Some("https://lab.example")
+        clear()?
+        assert load().token == .None
+    }
+}
+
+test "missing HOME cannot save" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let result: Option<uilab.error.CliError> = try {
+            save(Config {})?
+            Option.None
+        } catch {
+            e => Option.Some(e),
+        }
+        match result {
+            .Some(e) => {
+                assert e.exit_code == 1u8
+                assert e.message == "HOME is not set; cannot locate the config file."
+            },
+            .None => assert false,
+        }
+    }
+}

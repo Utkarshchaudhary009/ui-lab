@@ -15,6 +15,35 @@ bun run dev
 
 Open <http://localhost:5173>. The repo ships with two sample previews so the gallery is never empty.
 
+## Install the standalone CLI
+
+```bash
+curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Create an agent key in the hosted gallery (**Sign in** → **Agent keys**) and save it once:
+
+```bash
+uilab login uilab_...
+```
+
+`uilab` defaults to the hosted lab, works from any directory, and updates in place with
+`uilab upgrade`:
+
+```bash
+uilab publish ./card.tsx --title "Pricing card" --tags marketing,card
+uilab get pricing-card
+uilab list --search pricing --tag marketing --mine
+uilab rename pricing-card "Plans and pricing"
+uilab rm pricing-card
+uilab open pricing-card
+```
+
+Pass `--json` for machine-readable output. `--url`/`UI_LAB_URL` and `--token`/`UI_LAB_TOKEN`
+override the saved defaults. Release binaries are built for Linux x64, Linux arm64, and macOS arm64
+from `cli/` and published to the rolling `cli-latest` GitHub Release.
+
 ## Create a preview
 
 One file per preview in `previews/<id>.tsx`. Default-export a React component; optionally export
@@ -48,7 +77,8 @@ publishing is instant and does not trigger a redeploy. Each preview gets a stabl
 - View: `https://<lab-host>/p/<id>`
 - Standalone embed: `https://<lab-host>/embed/<id>`
 
-Set your lab URL and an agent key:
+Prefer `uilab` above for hosted work. The repo CLI `bun run lab` remains the local preview editor and
+can also publish remotely. Set your lab URL and an agent key:
 
 ```bash
 export UI_LAB_URL=https://ui-lab-psi.vercel.app
@@ -57,7 +87,7 @@ export UI_LAB_TOKEN=uilab_...
 
 Sign in to the hosted lab in a browser, click **Agent keys**, and create a key. The token is shown
 once; copy it to `UI_LAB_TOKEN` (or pass `--token`). Keys act as your user, can be shared with an
-agent, and stop working as soon as you revoke them.')
+agent, and stop working as soon as you revoke them.
 
 Publish or update a component file:
 
@@ -75,16 +105,16 @@ bun run lab publish ./card.tsx --id pricing-card   # update that preview's sourc
 
 ## Let an AI agent manage it
 
-Give an agent the hosted URL, token, and this prompt:
+Give an agent the hosted lab and a prompt:
 
-> Publish UI previews to UI Lab with `bun run lab publish ./file.tsx --title "..." --tags a,b` using
-> the `UI_LAB_URL` and `UI_LAB_TOKEN` environment variables. Reply with the printed `Open` URL. Use
-> `bun run lab list --search "hero" --tag landing --mine` to find previews, `bun run lab get <id>` to
-> read a preview, and `bun run lab rm <id>` to clean up old experiments. Previews default-export a
-> React component, may export `meta` (title, description, tags), and can import `react` and
-> `lucide-react`.
+> Install the UI Lab CLI with `curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh`, then run
+> `uilab login <token>` with the agent key. Publish components with
+> `uilab publish ./file.tsx --title "..." --tags a,b` and reply with the printed `Open` URL. Use
+> `uilab list --search "hero" --tag landing --mine` to find previews, `uilab get <id>` to read a
+> preview, and `uilab rm <id>` to clean up old experiments. Previews default-export a React
+> component, may export `meta` (title, description, tags), and can import `react` and `lucide-react`.
 
-Remote CLI commands (all non-interactive; add `--json` for machine output):
+Repository CLI remote commands (`bun run lab`; all non-interactive, add `--json` for machine output):
 
 ```bash
 bun run lab list
@@ -213,3 +243,6 @@ List search and filter semantics (REST, CLI, and MCP use the same rules):
 | `bun run lint` | Biome lint and format check |
 | `bun run typecheck` | TypeScript check |
 | `bun test` | Unit tests |
+
+The standalone `uilab` CLI is written in Blood under `cli/` and tested and released by
+`.github/workflows/cli.yml`.

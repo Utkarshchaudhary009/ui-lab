@@ -1,0 +1,653 @@
+namespace uilab
+
+
+pub const VERSION: str = "0.1.0"
+
+@derive(std.Json)
+pub struct LoginResult {
+    pub url: str
+    pub loggedIn: bool
+}
+
+@derive(std.Json, Copy)
+pub struct LogoutResult {
+    pub loggedOut: bool
+}
+
+pub struct Parsed {
+    pub positional: Vec<str>
+    pub json: bool = false
+    pub mine: bool = false
+    pub help: bool = false
+    pub version: bool = false
+    pub tags: Option<str> = Option.None
+    pub tag: Option<str> = Option.None
+    pub search: Option<str> = Option.None
+    pub q: Option<str> = Option.None
+    pub file: Option<str> = Option.None
+    pub id: Option<str> = Option.None
+    pub title: Option<str> = Option.None
+    pub description: Option<str> = Option.None
+    pub url: Option<str> = Option.None
+    pub token: Option<str> = Option.None
+}
+
+pub fn usage() -> str {
+    "UI Lab CLI - publish and manage preview components
+
+Usage:
+  uilab login <token>          Save an agent key (create one under Agent keys)
+  uilab logout                 Remove the saved agent key
+  uilab list [options]         List previews
+  uilab get <id> [--json]      Print a preview's source
+  uilab publish <file> [options]
+  uilab new <title> [--tags a,b]
+  uilab rename <id> <new title>
+  uilab rm <id>
+  uilab open <id>              Print the preview URL
+  uilab upgrade                Update uilab in place
+  uilab version                Print the version
+
+List options:
+  --search <text>              Filter by title, description, or tags
+  --tag <tags>                 Filter by comma-separated tags
+  --mine                       Only show previews you can manage
+  --json                       Print machine-readable JSON
+
+Publish options:
+  --id <id>                    Update this preview, or create it with this id
+  --title <title>
+  --description <text>
+  --tags <a,b>
+  --file <path>                Alternative to the positional file
+
+Global options:
+  --url <url>                  Override the lab URL
+  --token <token>              Override the saved agent key
+  --json                       Print machine-readable JSON
+  -h, --help                   Show this help
+  -V, --version                Print the version
+
+Login once:
+  uilab login uilab_...        Create a key under Agent keys in the gallery
+
+Environment:
+  UI_LAB_TOKEN                 Agent key override
+  UI_LAB_URL                   Lab URL override
+  UI_LAB_UPGRADE_BASE_URL      Release URL override for uilab upgrade
+
+Examples:
+  uilab login uilab_...
+  uilab publish ./card.tsx --title \"Pricing card\" --tags marketing,card
+  uilab list --search pricing --json
+  uilab get pricing-card
+  uilab rename pricing-card \"New title\"
+  uilab rm pricing-card
+
+A preview file default-exports a React component and may export meta with
+title, description, and tags. Previews can import react and lucide-react.
+Default lab: https://ui-lab-psi.vercel.app
+"
+}
+
+priv fn is_value_flag(name: str) -> bool {
+    match name {
+        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "url" | "token" => true,
+        _ => false,
+    }
+}
+
+priv fn assign_value(mut parsed: Parsed, name: str, value: str) fails { uilab.error.CliError } {
+    match name {
+        "tags" => {
+            parsed.tags = Option.Some(value.clone())
+        },
+        "tag" => {
+            parsed.tag = Option.Some(value.clone())
+        },
+        "search" => {
+            parsed.search = Option.Some(value.clone())
+        },
+        "q" => {
+            parsed.q = Option.Some(value.clone())
+        },
+        "file" => {
+            parsed.file = Option.Some(value.clone())
+        },
+        "id" => {
+            parsed.id = Option.Some(value.clone())
+        },
+        "title" => {
+            parsed.title = Option.Some(value.clone())
+        },
+        "description" => {
+            parsed.description = Option.Some(value.clone())
+        },
+        "url" => {
+            parsed.url = Option.Some(value.clone())
+        },
+        "token" => {
+            parsed.token = Option.Some(value.clone())
+        },
+        _ => fail uilab.error.usage("Unknown option: --${name}"),
+    }
+}
+
+priv fn parse_args(args: Vec<str>) -> Parsed fails { uilab.error.CliError } {
+    let parsed = Parsed { positional: Vec.new() }
+    let only_positional: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        i += 1u64
+        if only_positional {
+            parsed.positional.push(arg.clone())
+            continue
+        }
+        if arg == "--" {
+            only_positional = true
+            continue
+        }
+        if arg == "--json" {
+            parsed.json = true
+            continue
+        }
+        if arg == "--mine" {
+            parsed.mine = true
+            continue
+        }
+        if arg == "--help" || arg == "-h" {
+            parsed.help = true
+            continue
+        }
+        if arg == "--version" || arg == "-V" {
+            parsed.version = true
+            continue
+        }
+        if std.text.starts_with(arg, "--") {
+            if std.text.contains(arg, "=") {
+                let pair: std.text.Pair = std.text.split_once(arg, "=") ?? std.text.Pair { before: arg.clone(), after: "" }
+                let name: str = pair.before[2..].clone()
+                if !is_value_flag(name) {
+                    fail uilab.error.usage("Unknown option: --${name}")
+                }
+                assign_value(mut parsed, name, pair.after)?
+                continue
+            }
+            let name: str = arg[2..].clone()
+            if !is_value_flag(name) {
+                fail uilab.error.usage("Unknown option: --${name}")
+            }
+            if i >= args.len() {
+                fail uilab.error.usage("--${name} needs a value")
+            }
+            let value: str = args[i].clone()
+            i += 1u64
+            assign_value(mut parsed, name, value)?
+            continue
+        }
+        if std.text.starts_with(arg, "-") {
+            fail uilab.error.usage("Unknown option: ${arg}")
+        }
+        parsed.positional.push(arg.clone())
+    }
+    parsed
+}
+
+priv fn pick(first: Option<str>, second: Option<str>) -> Option<str> {
+    match first {
+        .Some(value) => Option.Some(value.clone()),
+        .None => match second {
+            .Some(value) => Option.Some(value.clone()),
+            .None => Option.None,
+        },
+    }
+}
+
+priv fn tail(values: Vec<str>, start: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = start
+    while i < values.len() {
+        out.push(values[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn join_from(values: Vec<str>, start: u64) -> str {
+    std.text.join(tail(values, start), " ")
+}
+
+priv fn out(content: str) needs { std.sys.Stdio } fails { uilab.error.CliError } {
+    try {
+        std.sys.Stdio.write_out(content)?
+    } catch {
+        _ => fail uilab.error.runtime("Could not write output."),
+    }
+}
+
+priv fn pretty_json<T: std.Json>(value: T) -> str {
+    let raw: str = std.json.encode<T>(value)
+    std.json.format_pretty(raw) ?? raw
+}
+
+priv fn print_record(preview: uilab.model.Record, verb: str, json: bool) needs { std.sys.Stdio } fails { uilab.error.CliError } {
+    if json {
+        out("${pretty_json(preview)}\n")?
+    } else {
+        out("${verb} ${preview.file}\nOpen ${preview.url}\n")?
+    }
+}
+
+priv fn command_login(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let from_arg: Option<str> = if rest.len() > 0u64 {
+        let value: str = rest[0u64].trim()
+        if value.len() > 0u64 {
+            Option.Some(value.clone())
+        } else {
+            Option.None
+        }
+    } else {
+        Option.None
+    }
+    let from_flag: Option<str> = match parsed.token {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                Option.Some(value.clone())
+            } else {
+                Option.None
+            }
+        },
+        .None => Option.None,
+    }
+    let token: str = match pick(from_flag, from_arg) {
+        .Some(value) => value,
+        .None => fail uilab.error.usage("Missing agent key. Usage: uilab login <token>"),
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, Option.None)
+    uilab.client.verify_token(session.url, token)?
+    uilab.config.save(uilab.config.Config {
+        token: Option.Some(token.clone()),
+        url: Option.Some(session.url.clone()),
+    })?
+    if parsed.json {
+        out("${pretty_json(LoginResult { url: session.url, loggedIn: true })}\n")?
+    } else {
+        out("Logged in to ${session.url}.\n")?
+    }
+}
+
+priv fn command_logout(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { uilab.error.CliError } {
+    uilab.config.clear()?
+    if parsed.json {
+        out("${pretty_json(LogoutResult { loggedOut: true })}\n")?
+    } else {
+        out("Logged out.\n")?
+    }
+}
+
+priv fn format_preview(preview: uilab.model.Summary) -> str {
+    let tags: str = if preview.tags.len() > 0u64 {
+        "  [${std.text.join(preview.tags, ", ")}]"
+    } else {
+        ""
+    }
+    "${uilab.text.pad_right(preview.id, 28u64)} ${preview.title}${tags}"
+}
+
+priv fn command_list(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let search: Option<str> = pick(parsed.search, parsed.q)
+    let tag: Option<str> = pick(parsed.tag, parsed.tags)
+    let envelope: uilab.model.ListEnvelope = uilab.client.list_previews(session.url, session.token, search, tag, parsed.mine)?
+    if parsed.json {
+        out("${pretty_json(envelope.previews)}\n")?
+        return
+    }
+    if envelope.previews.len() == 0u64 {
+        out("No previews yet. Publish one with: uilab publish ./preview.tsx --title \"Hero section\"\n")?
+        return
+    }
+    let content: str = ""
+    for preview in envelope.previews {
+        content.push("${format_preview(preview)}\n")
+    }
+    out(content)?
+}
+
+priv fn command_get(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() == 0u64 {
+        fail uilab.error.usage("Missing preview id. Usage: uilab get <id>")
+    }
+    let id: str = rest[0u64].trim().clone()
+    if id.len() == 0u64 {
+        fail uilab.error.usage("Missing preview id. Usage: uilab get <id>")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let envelope: uilab.model.RecordEnvelope = uilab.client.get_preview(session.url, session.token, id)?
+    if parsed.json {
+        out("${pretty_json(envelope.preview)}\n")?
+    } else {
+        out(uilab.text.ensure_newline(envelope.preview.source))?
+    }
+}
+
+priv fn command_publish(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let path: str = match pick(parsed.file, if rest.len() > 0u64 { Option.Some(rest[0u64].clone()) } else { Option.None }) {
+        .Some(value) => value,
+        .None => fail uilab.error.usage("Missing source file. Usage: uilab publish <file> [--id <id>]"),
+    }
+    let source: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        _ => fail uilab.error.runtime("Could not read source file: ${path}"),
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let body = uilab.model.PublishBody {
+        id: parsed.id.clone(),
+        title: parsed.title.clone(),
+        description: parsed.description.clone(),
+        tags: parsed.tags.clone(),
+        source,
+    }
+    let result: uilab.client.UpsertResult = uilab.client.upsert_preview(session.url, session.token, body)?
+    print_record(result.preview, if result.created { "Published" } else { "Updated" }, parsed.json)?
+}
+
+priv fn command_new(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let title: str = match parsed.title {
+        .Some(value) => value.clone(),
+        .None => join_from(rest, 0u64),
+    }
+    if title.trim().len() == 0u64 {
+        fail uilab.error.usage("Missing title. Example: uilab new \"Pricing card\" --tags pricing,card")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let body = uilab.model.NewBody { title, tags: parsed.tags.clone() }
+    let envelope: uilab.model.RecordEnvelope = uilab.client.create_from_title(session.url, session.token, body)?
+    print_record(envelope.preview, "Created", parsed.json)?
+}
+
+priv fn command_rename(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab rename <id> <new title>")
+    }
+    let id: str = rest[0u64].trim().clone()
+    let title: str = match parsed.title {
+        .Some(value) => value.clone(),
+        .None => join_from(rest, 1u64),
+    }
+    if id.len() == 0u64 || title.trim().len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab rename <id> <new title>")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let body = uilab.model.RenameBody { title }
+    let envelope: uilab.model.RecordEnvelope = uilab.client.rename_preview(session.url, session.token, id, body)?
+    print_record(envelope.preview, "Renamed", parsed.json)?
+}
+
+priv fn command_rm(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab rm <id>")
+    }
+    let id: str = rest[0u64].trim().clone()
+    if id.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab rm <id>")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let envelope: uilab.model.SummaryEnvelope = uilab.client.remove_preview(session.url, session.token, id)?
+    if parsed.json {
+        out("${pretty_json(envelope.preview)}\n")?
+    } else {
+        out("Deleted ${envelope.preview.file}\n")?
+    }
+}
+
+priv fn command_open(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { uilab.error.CliError } {
+    if rest.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab open <id>")
+    }
+    let id: str = rest[0u64].trim().clone()
+    if id.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab open <id>")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    out("${session.url}/p/${uilab.text.percent_encode(id)}\n")?
+}
+
+priv fn command_upgrade(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let base: str = match std.sys.Env.var("UI_LAB_UPGRADE_BASE_URL") {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                value.clone()
+            } else {
+                uilab.upgrade.RELEASE_BASE_URL.clone()
+            }
+        },
+        .None => uilab.upgrade.RELEASE_BASE_URL.clone(),
+    }
+    let result: uilab.upgrade.UpgradeResult = uilab.upgrade.upgrade(base)?
+    if parsed.json {
+        out("${pretty_json(result)}\n")?
+    } else {
+        out("Upgraded ${result.path}\n")?
+    }
+}
+
+pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } {
+    let parsed: Parsed = try {
+        parse_args(argv)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.message)
+            return e.exit_code
+        },
+    }
+    try {
+        dispatch(parsed)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.message)
+            return e.exit_code
+        },
+    }
+    0u8
+}
+
+priv fn dispatch(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if parsed.help {
+        out(usage())?
+        return
+    }
+    if parsed.version {
+        out("uilab ${VERSION}\n")?
+        return
+    }
+    if parsed.positional.len() == 0u64 {
+        out(usage())?
+        return
+    }
+    let command: str = parsed.positional[0u64].clone()
+    let rest: Vec<str> = tail(parsed.positional, 1u64)
+    match command {
+        "help" => out(usage())?,
+        "version" => out("uilab ${VERSION}\n")?,
+        "login" => command_login(parsed, rest)?,
+        "logout" => command_logout(parsed)?,
+        "list" | "ls" => command_list(parsed)?,
+        "get" | "show" => command_get(parsed, rest)?,
+        "publish" | "push" => command_publish(parsed, rest)?,
+        "new" => command_new(parsed, rest)?,
+        "rename" | "mv" => command_rename(parsed, rest)?,
+        "rm" | "delete" => command_rm(parsed, rest)?,
+        "open" => command_open(parsed, rest)?,
+        "upgrade" => command_upgrade(parsed)?,
+        _ => fail uilab.error.usage("Unknown command: ${command}\nRun 'uilab help' for usage."),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let args = std.os.args()
+        run(args)
+    }
+}
+
+test "help and version print without errors" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["--help"]) == 0u8
+        let help: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert help.contains("uilab login <token>")
+        assert help.contains("uilab upgrade")
+        assert help.contains("Default lab: https://ui-lab-psi.vercel.app")
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == ""
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["version"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "uilab 0.1.0\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["-V"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "uilab 0.1.0\n"
+    }
+}
+
+test "open prints an encoded preview URL" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["open", "pricing card"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "https://ui-lab-psi.vercel.app/p/pricing%20card\n"
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "usage errors exit with code 2" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["list", "--bogus=1"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Unknown option: --bogus")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["list", "--bogus"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "Unknown option: --bogus\n"
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["list", "--search"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "--search needs a value\n"
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["get"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Usage: uilab get <id>")
+    }
+}
+
+test "list formats previews and empty state" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[{\"id\":\"hero\",\"title\":\"Hero\",\"tags\":[\"landing\",\"top\"],\"file\":\"previews/hero.tsx\",\"url\":\"https://ui-lab-psi.vercel.app/p/hero\",\"canManage\":false}]}")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["list", "--search", "hero", "--tag", "landing"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "hero                         Hero  [landing, top]\n"
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0u64].url == "https://ui-lab-psi.vercel.app/api/lab/previews?q=hero&tag=landing"
+    }
+}
+
+test "list prints the empty-state hint" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[]}")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["list"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "No previews yet. Publish one with: uilab publish ./preview.tsx --title \"Hero section\"\n"
+    }
+}
+
+test "list json prints the previews array" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[{\"id\":\"hero\",\"title\":\"Hero\",\"tags\":[],\"file\":\"previews/hero.tsx\",\"url\":\"https://ui-lab-psi.vercel.app/p/hero\",\"canManage\":false}]}")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["list", "--json"]) == 0u8
+        let printed: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert printed.contains("\"id\": \"hero\"")
+        assert printed.contains("\"title\": \"Hero\"")
+    }
+}
+
+test "publish uploads a file and prints the preview URL" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.write_text("/tmp/card.tsx", "export default function Card() { return null; }")?
+        http.ClientStubCtrl.on_post("/api/lab/previews", 201u16, "{\"preview\":{\"id\":\"pricing-card\",\"title\":\"Pricing card\",\"tags\":[\"pricing\"],\"source\":\"export default function Card() { return null; }\",\"createdAt\":\"a\",\"updatedAt\":\"b\",\"file\":\"previews/pricing-card.tsx\",\"url\":\"https://ui-lab-psi.vercel.app/p/pricing-card\",\"canManage\":true}}")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["publish", "/tmp/card.tsx", "--title", "Pricing card", "--tags", "pricing,card"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "Published previews/pricing-card.tsx\nOpen https://ui-lab-psi.vercel.app/p/pricing-card\n"
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1u64
+        assert requests[0u64].url == "https://ui-lab-psi.vercel.app/api/lab/previews"
+        assert requests[0u64].body.len() > 0u64
+    }
+}
+
+test "publish reports a missing source file" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["publish", "/tmp/missing.tsx"]) == 1u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "Could not read source file: /tmp/missing.tsx\n"
+    }
+}
+
+test "login verifies and saves the key without printing it" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[]}")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["login", "uilab_abc_secret"]) == 0u8
+        let printed: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert printed == "Logged in to https://ui-lab-psi.vercel.app.\n"
+        assert !printed.contains("uilab_abc_secret")
+        let saved: uilab.config.Config = uilab.config.load()
+        assert saved.token == .Some("uilab_abc_secret")
+        assert saved.url == .Some("https://ui-lab-psi.vercel.app")
+    }
+}
+
+test "login rejects an invalid key without saving it" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews", 401u16, "{\"error\":\"Sign in required\"}")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["login", "uilab_bad_secret"]) == 1u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "${uilab.client.UNAUTHORIZED}\n"
+        assert uilab.config.load().token == .None
+    }
+}
+
+test "login prefers the flag token over the positional token" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[]}")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["login", "uilab_stale_secret", "--token", "uilab_good_secret"]) == 0u8
+        assert uilab.config.load().token == .Some("uilab_good_secret")
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1u64
+        assert requests[0u64].headers.get("authorization") == .Some("Bearer uilab_good_secret")
+    }
+}
+
+test "logout clears the saved key" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        uilab.config.save(uilab.config.Config { token: Option.Some("uilab_abc_secret"), url: Option.Some("https://ui-lab-psi.vercel.app") })?
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["logout"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "Logged out.\n"
+        assert uilab.config.load().token == .None
+    }
+}

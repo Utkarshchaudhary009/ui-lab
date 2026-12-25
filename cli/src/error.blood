@@ -1,0 +1,18 @@
+namespace uilab.error
+
+pub struct CliError {
+    pub message: str
+    pub exit_code: u8
+}
+
+pub fn usage(message: str) -> CliError {
+    CliError { message: message.clone(), exit_code: 2u8 }
+}
+
+pub fn runtime(message: str) -> CliError {
+    CliError { message: message.clone(), exit_code: 1u8 }
+}
+
+pub fn io(context: str) -> CliError {
+    CliError { message: "${context}.", exit_code: 1u8 }
+}
