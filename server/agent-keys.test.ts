@@ -134,7 +134,7 @@ describe("agent key authentication", () => {
     ).toBeNull();
   });
 
-  test("accepts legacy SHA-256 hashes created before the hash secret", async () => {
+  test("rejects unkeyed SHA-256 hashes without the hash secret", async () => {
     const store = createMemoryAgentKeyStore();
     const id = "0123456789abcdef";
     const secret = "a".repeat(43);
@@ -146,10 +146,7 @@ describe("agent key authentication", () => {
       hash: createHash("sha256").update(secret).digest("hex"),
     });
     const authenticate = createAgentKeyAuthenticate(store, TEST_HASH_SECRET);
-    expect(await authenticate(`Bearer uilab_${id}_${secret}`)).toEqual({
-      userId: USER_A,
-      tokenType: "agent_key",
-    });
+    expect(await authenticate(`Bearer uilab_${id}_${secret}`)).toBeNull();
   });
 
   test("ignores records without a valid hash", async () => {
