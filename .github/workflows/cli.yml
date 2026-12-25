@@ -123,7 +123,50 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="cli-${GITHUB_SHA}"
+          err_file=$(mktemp)
+          if latest_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>"$err_file"); then
+            rm -f "$err_file"
+          else
+            gh_err=$(cat "$err_file")
+            rm -f "$err_file"
+            case "$gh_err" in
+              *"HTTP 404"*|*"Not Found"*) latest_tag="" ;;
+              *)
+                echo "Could not check the latest release; refusing to publish."
+                exit 1
+                ;;
+            esac
+          fi
+          case "$latest_tag" in
+            cli-*)
+              latest_sha=${latest_tag#cli-}
+              if [ "$latest_sha" = "$GITHUB_SHA" ]; then
+                echo "Release $tag is already the latest release."
+                exit 0
+              fi
+              if ! status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${latest_sha}" --jq .status 2>/dev/null); then
+                echo "Could not compare ${GITHUB_SHA} with latest release ${latest_tag}; refusing to publish."
+                exit 1
+              fi
+              case "$status" in
+                identical)
+                  echo "Release $latest_tag already points at ${GITHUB_SHA}; keeping it latest."
+                  exit 0
+                  ;;
+                ahead|diverged)
+                  echo "Release $latest_tag is newer than ${GITHUB_SHA}; keeping it latest."
+                  exit 0
+                  ;;
+                behind)
+                  ;;
+                *)
+                  echo "Unexpected compare status '$status'; refusing to publish."
+                  exit 1
+                  ;;
+              esac
+              ;;
+          esac
           gh release delete "$tag" --yes --cleanup-tag >/dev/null 2>&1 || true
-          gh release create "$tag" --draft --title "UI Lab CLI $tag" --notes "Standalone uilab CLI. Install: curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh"
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "UI Lab CLI $tag" --notes "Standalone uilab CLI. Install: curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh"
           gh release upload "$tag" dist/uilab-* --clobber
           gh release edit "$tag" --draft=false --latest
