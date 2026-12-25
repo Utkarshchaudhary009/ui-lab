@@ -8,8 +8,9 @@ A preview is one TSX source with a default-exported React component and optional
 ## Workflow
 
 1. Local dev: `bun run dev` (port 5173) and edit `previews/<id>.tsx`; it hot-reloads.
-2. Hosted fast path: install `curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh`, create
-   an agent key in the hosted gallery (**Sign in** → **Agent keys**), run `uilab login <token>`, then
+2. Hosted fast path: install `curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh` and
+   `export PATH="$HOME/.local/bin:$PATH"`, create an agent key in the hosted gallery (**Sign in** →
+   **Agent keys**), run `uilab login <token>`, then
    `uilab publish ./component.tsx --title "Name" --tags a,b`. `uilab upgrade` updates the binary;
    `--url`/`UI_LAB_URL` and `--token`/`UI_LAB_TOKEN` override saved defaults.
 3. Repo CLI fallback: set `UI_LAB_URL` and `UI_LAB_TOKEN`, then
@@ -22,15 +23,16 @@ A preview is one TSX source with a default-exported React component and optional
 
 ## CLI
 
-- Standalone `uilab` (Blood source in `cli/`, released by `.github/workflows/cli.yml` to the rolling
-  `cli-latest` GitHub Release, installed by `public/install.sh`): `login [<token>]`, `logout`,
+- Standalone `uilab` (Blood source in `cli/`, released by `.github/workflows/cli.yml` to the latest
+  GitHub Release, installed by `public/install.sh`): `login <token>`, `logout`,
   `list [--search text] [--tag a,b] [--mine]`, `get <id>`, `publish <file> [--id id]`, `new <title>`,
   `rename <id> <title>`, `rm <id>`, `open <id>`, `upgrade`, `version`, `help`. Defaults to the hosted
-  lab and saves the token in `~/.config/ui-lab/uilab.config.json` (mode `0600`).
+  lab and saves the token in `~/.config/ui-lab/uilab.config.json` (mode `0600`), or
+  `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute.
 - Repo `bun run lab` (remote when `UI_LAB_URL` or `--url` is set): same CRUD commands; local by
   default against `previews/<id>.tsx`, and `new` scaffolds a starter file.
-- Add `--json` to either CLI for machine output. Previews cannot import arbitrary packages at
-  runtime.
+- Add `--json` for machine output (`list`, `get`, `publish`, `new`, `rename`, `rm`, `login`, `logout`,
+  `open`, `upgrade`). Previews cannot import arbitrary packages at runtime.
 
 ## Architecture
 

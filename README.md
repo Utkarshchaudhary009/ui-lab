@@ -41,8 +41,10 @@ uilab open pricing-card
 ```
 
 Pass `--json` for machine-readable output. `--url`/`UI_LAB_URL` and `--token`/`UI_LAB_TOKEN`
-override the saved defaults. Release binaries are built for Linux x64, Linux arm64, and macOS arm64
-from `cli/` and published to the rolling `cli-latest` GitHub Release.
+override the saved defaults; the saved config lives at `~/.config/ui-lab/uilab.config.json` (or
+`$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute). Release binaries are
+built for Linux x64, Linux arm64, and macOS arm64 from `cli/` and published as the latest GitHub
+Release.
 
 ## Create a preview
 
@@ -107,14 +109,14 @@ bun run lab publish ./card.tsx --id pricing-card   # update that preview's sourc
 
 Give an agent the hosted lab and a prompt:
 
-> Install the UI Lab CLI with `curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh`, then run
-> `uilab login <token>` with the agent key. Publish components with
+> Install the UI Lab CLI with `curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh` and
+> `export PATH="$HOME/.local/bin:$PATH"`, then run `uilab login <token>` with the agent key. Publish components with
 > `uilab publish ./file.tsx --title "..." --tags a,b` and reply with the printed `Open` URL. Use
 > `uilab list --search "hero" --tag landing --mine` to find previews, `uilab get <id>` to read a
 > preview, and `uilab rm <id>` to clean up old experiments. Previews default-export a React
 > component, may export `meta` (title, description, tags), and can import `react` and `lucide-react`.
 
-Repository CLI remote commands (`bun run lab`; all non-interactive, add `--json` for machine output):
+Repository CLI remote commands (`bun run lab`; all non-interactive, add `--json` to list/get/publish/new/rename/rm for machine output):
 
 ```bash
 bun run lab list

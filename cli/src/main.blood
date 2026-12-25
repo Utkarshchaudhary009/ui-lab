@@ -14,6 +14,12 @@ pub struct LogoutResult {
     pub loggedOut: bool
 }
 
+@derive(std.Json)
+pub struct OpenResult {
+    pub id: str
+    pub url: str
+}
+
 pub struct Parsed {
     pub positional: Vec<str>
     pub json: bool = false
@@ -44,7 +50,7 @@ Usage:
   uilab new <title> [--tags a,b]
   uilab rename <id> <new title>
   uilab rm <id>
-  uilab open <id>              Print the preview URL
+  uilab open <id> [--json]     Print the preview URL
   uilab upgrade                Update uilab in place
   uilab version                Print the version
 
@@ -265,7 +271,7 @@ priv fn command_login(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.s
         .Some(value) => value,
         .None => fail uilab.error.usage("Missing agent key. Usage: uilab login <token>"),
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, Option.None)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, Option.None)?
     uilab.client.verify_token(session.url, token)?
     uilab.config.save(uilab.config.Config {
         token: Option.Some(token.clone()),
@@ -297,7 +303,7 @@ priv fn format_preview(preview: uilab.model.Summary) -> str {
 }
 
 priv fn command_list(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let search: Option<str> = pick(parsed.search, parsed.q)
     let tag: Option<str> = pick(parsed.tag, parsed.tags)
     let envelope: uilab.model.ListEnvelope = uilab.client.list_previews(session.url, session.token, search, tag, parsed.mine)?
@@ -324,7 +330,7 @@ priv fn command_get(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys
     if id.len() == 0u64 {
         fail uilab.error.usage("Missing preview id. Usage: uilab get <id>")
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let envelope: uilab.model.RecordEnvelope = uilab.client.get_preview(session.url, session.token, id)?
     if parsed.json {
         out("${pretty_json(envelope.preview)}\n")?
@@ -343,7 +349,7 @@ priv fn command_publish(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std
     } catch {
         _ => fail uilab.error.runtime("Could not read source file: ${path}"),
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let body = uilab.model.PublishBody {
         id: parsed.id.clone(),
         title: parsed.title.clone(),
@@ -363,7 +369,7 @@ priv fn command_new(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys
     if title.trim().len() == 0u64 {
         fail uilab.error.usage("Missing title. Example: uilab new \"Pricing card\" --tags pricing,card")
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let body = uilab.model.NewBody { title, tags: parsed.tags.clone() }
     let envelope: uilab.model.RecordEnvelope = uilab.client.create_from_title(session.url, session.token, body)?
     print_record(envelope.preview, "Created", parsed.json)?
@@ -381,21 +387,21 @@ priv fn command_rename(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.
     if id.len() == 0u64 || title.trim().len() == 0u64 {
         fail uilab.error.usage("Usage: uilab rename <id> <new title>")
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let body = uilab.model.RenameBody { title }
     let envelope: uilab.model.RecordEnvelope = uilab.client.rename_preview(session.url, session.token, id, body)?
     print_record(envelope.preview, "Renamed", parsed.json)?
 }
 
 priv fn command_rm(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
-    if rest.len() == 0u64 {
+    if rest.len() != 1u64 {
         fail uilab.error.usage("Usage: uilab rm <id>")
     }
     let id: str = rest[0u64].trim().clone()
     if id.len() == 0u64 {
         fail uilab.error.usage("Usage: uilab rm <id>")
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let envelope: uilab.model.SummaryEnvelope = uilab.client.remove_preview(session.url, session.token, id)?
     if parsed.json {
         out("${pretty_json(envelope.preview)}\n")?
@@ -412,8 +418,13 @@ priv fn command_open(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sy
     if id.len() == 0u64 {
         fail uilab.error.usage("Usage: uilab open <id>")
     }
-    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)
-    out("${session.url}/p/${uilab.text.percent_encode(id)}\n")?
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    let url: str = "${session.url}/p/${uilab.text.percent_encode(id)}"
+    if parsed.json {
+        out("${pretty_json(OpenResult { id, url })}\n")?
+    } else {
+        out("${url}\n")?
+    }
 }
 
 priv fn command_upgrade(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
@@ -611,7 +622,7 @@ test "login verifies and saves the key without printing it" {
         let printed: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert printed == "Logged in to https://ui-lab-psi.vercel.app.\n"
         assert !printed.contains("uilab_abc_secret")
-        let saved: uilab.config.Config = uilab.config.load()
+        let saved: uilab.config.Config = uilab.config.load()?
         assert saved.token == .Some("uilab_abc_secret")
         assert saved.url == .Some("https://ui-lab-psi.vercel.app")
     }
@@ -624,7 +635,7 @@ test "login rejects an invalid key without saving it" {
         std.sys.Stdio.CaptureControl.clear_stderr()
         assert run(["login", "uilab_bad_secret"]) == 1u8
         assert std.sys.Stdio.CaptureControl.stderr_text()? == "${uilab.client.UNAUTHORIZED}\n"
-        assert uilab.config.load().token == .None
+        assert uilab.config.load()?.token == .None
     }
 }
 
@@ -634,7 +645,7 @@ test "login prefers the flag token over the positional token" {
         http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[]}")
         std.sys.Stdio.CaptureControl.clear_stdout()
         assert run(["login", "uilab_stale_secret", "--token", "uilab_good_secret"]) == 0u8
-        assert uilab.config.load().token == .Some("uilab_good_secret")
+        assert uilab.config.load()?.token == .Some("uilab_good_secret")
         let requests = http.ClientStubCtrl.requests()
         assert requests.len() == 1u64
         assert requests[0u64].headers.get("authorization") == .Some("Bearer uilab_good_secret")
@@ -648,6 +659,27 @@ test "logout clears the saved key" {
         std.sys.Stdio.CaptureControl.clear_stdout()
         assert run(["logout"]) == 0u8
         assert std.sys.Stdio.CaptureControl.stdout_text()? == "Logged out.\n"
-        assert uilab.config.load().token == .None
+        assert uilab.config.load()?.token == .None
+    }
+}
+
+test "open json prints the id and url" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["open", "pricing card", "--json"]) == 0u8
+        let printed: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert printed.contains("\"id\": \"pricing card\"")
+        assert printed.contains("\"url\": \"https://ui-lab-psi.vercel.app/p/pricing%20card\"")
+    }
+}
+
+test "rm rejects extra positional arguments" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["rm", "hero", "extra"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "Usage: uilab rm <id>\n"
+        assert http.ClientStubCtrl.request_count() == 0u64
     }
 }

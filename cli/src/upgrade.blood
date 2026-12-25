@@ -1,7 +1,7 @@
 namespace uilab.upgrade
 
 
-pub const RELEASE_BASE_URL: str = "https://github.com/Utkarshchaudhary009/ui-lab/releases/download/cli-latest"
+pub const RELEASE_BASE_URL: str = "https://github.com/Utkarshchaudhary009/ui-lab/releases/latest/download"
 
 @derive(std.Json)
 pub struct UpgradeResult {
@@ -184,19 +184,30 @@ pub fn executable_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         return Option.Some(argv0)
     }
     match env_nonempty("PATH") {
-        .Some(path_env) => {
-            for dir in path_env.split(":") {
-                let entry: str = dir.trim()
-                if entry.len() == 0u64 {
-                    continue
-                }
-                let candidate: str = std.path.join(entry, argv0)
-                if std.sys.Fs.exists(candidate) ?? false {
-                    return Option.Some(candidate)
-                }
-            }
-        },
-        .None => (),
+        .Some(path_env) => find_in_path(argv0, path_env),
+        .None => Option.None,
+    }
+}
+
+fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if st.kind != .File {
+        return false
+    }
+    (st.mode & 73u16) != 0u16
+}
+
+pub fn find_in_path(name: str, path_env: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path_env.split(":") {
+        let entry: str = if dir.len() == 0u64 { "." } else { dir.clone() }
+        let candidate: str = std.path.join(entry, name)
+        if is_executable_file(candidate) {
+            return Option.Some(candidate)
+        }
     }
     Option.None
 }
@@ -204,7 +215,7 @@ pub fn executable_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 pub fn upgrade(base: str) -> UpgradeResult needs { http.Client, std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
     let asset: str = match current_asset() {
         .Some(value) => value,
-        .None => fail uilab.error.runtime("Unsupported platform for self-uilab.upgrade. Reinstall with the install script."),
+        .None => fail uilab.error.runtime("Unsupported platform for self-upgrade. Reinstall with the install script."),
     }
     let path: str = match executable_path() {
         .Some(value) => value,
@@ -271,5 +282,29 @@ test "install binary replaces the target atomically" {
         install_binary("/bin/uilab", std.bytes.of_str("hello"))?
         assert std.sys.Fs.exists("/bin/uilab")? == true
         assert std.sys.Fs.read_text("/bin/uilab")? == "hello"
+    }
+}
+
+test "find in path skips directories and non-executable files" {
+    provide { std.sys.SystemFs } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("/tmp/uilab-find")
+        let root = "/tmp/uilab-find-${pid}-${nonce}"
+        std.sys.Fs.make_dir_all("${root}/noexec/uilab")?
+        std.sys.Fs.make_dir_all("${root}/nonexec")?
+        std.sys.write_text("${root}/nonexec/uilab", "#!/bin/sh\n")?
+        std.sys.Fs.make_dir_all("${root}/good")?
+        let good = "${root}/good/uilab"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(good), .CreateNew, 493u32)?
+        let wrote: bool = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str("bin"))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        std.sys.Fs.close(move fd)?
+        assert wrote == true
+        assert find_in_path("uilab", "${root}/noexec:${root}/nonexec:${root}/good") == .Some(good)
+        assert find_in_path("missing", "${root}/noexec:${root}/good") == .None
+        std.sys.Fs.remove_tree(root)?
     }
 }

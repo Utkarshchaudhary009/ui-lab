@@ -6,7 +6,7 @@ die() {
   exit 1
 }
 
-base_url=${UI_LAB_CLI_BASE_URL:-https://github.com/Utkarshchaudhary009/ui-lab/releases/download/cli-latest}
+base_url=${UI_LAB_CLI_BASE_URL:-https://github.com/Utkarshchaudhary009/ui-lab/releases/latest/download}
 if [ -n "${UI_LAB_INSTALL_DIR:-}" ]; then
   install_dir=$UI_LAB_INSTALL_DIR
 else
@@ -33,10 +33,11 @@ else
 fi
 
 mkdir -p "$install_dir" || die "could not create $install_dir"
-tmp="$install_dir/.uilab.download.$$"
-sums="$install_dir/.uilab.checksum.$$"
+tmpdir=$(mktemp -d "$install_dir/.uilab-install.XXXXXX") || die "could not create a temporary directory in $install_dir"
+tmp="$tmpdir/$asset"
+sums="$tmpdir/$asset.sha256"
 cleanup() {
-  rm -f "$tmp" "$sums"
+  rm -rf "$tmpdir"
 }
 trap cleanup EXIT HUP INT TERM
 
