@@ -64,6 +64,7 @@ function agentKeyServiceFromEnv() {
       uri: mongoUri,
       dbName: process.env.LAB_MONGODB_DB || "ui-lab",
     }),
+    hashSecret: process.env.LAB_KEY_HASH_SECRET,
   });
 }
 
@@ -154,7 +155,10 @@ export async function serveLabRequest(
           dbName: process.env.LAB_MONGODB_DB || "ui-lab",
         })
       : createMemoryAgentKeyStore();
-    const authenticateAgentKey = createAgentKeyAuthenticate(agentKeyStore);
+    const authenticateAgentKey = createAgentKeyAuthenticate(
+      agentKeyStore,
+      process.env.LAB_KEY_HASH_SECRET,
+    );
     const authenticate = async (authorization: string | undefined) =>
       (await authenticateAgentKey(authorization)) ??
       auth.authenticate(authorization);

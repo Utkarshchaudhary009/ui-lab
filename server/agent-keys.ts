@@ -1,9 +1,16 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { MongoClient } from "mongodb";
 import { LabError } from "../src/lab/core.js";
 import { type Authenticate, type AuthUser, bearerToken } from "./auth.js";
 
 const TOKEN_PREFIX = "uilab_";
+const HASH_PREFIX = "hmac-sha256:";
+const MIN_HASH_SECRET_LENGTH = 16;
 
 export type AgentKeyPublic = {
   id: string;
@@ -160,17 +167,55 @@ function normalizeKeyName(input: unknown): string {
   return name;
 }
 
-function hashSecret(secret: string): string {
+function requireHashSecret(value: string | undefined): string {
+  const secret = value?.trim();
+  if (!secret || secret.length < MIN_HASH_SECRET_LENGTH) {
+    throw new LabError(
+      `LAB_KEY_HASH_SECRET must be configured with at least ${MIN_HASH_SECRET_LENGTH} characters`,
+      500,
+    );
+  }
+  return secret;
+}
+
+function hmacHash(secret: string, hashSecret: string): string {
+  return createHmac("sha256", hashSecret).update(secret).digest("hex");
+}
+
+function legacyHash(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
 }
 
-function secretMatches(secret: string, storedHash: string): boolean {
-  if (typeof storedHash !== "string" || !/^[a-f0-9]{64}$/.test(storedHash)) {
+function hashesMatch(expectedHex: string, actualHex: string): boolean {
+  if (
+    !/^[a-f0-9]{64}$/.test(expectedHex) ||
+    !/^[a-f0-9]{64}$/.test(actualHex)
+  ) {
     return false;
   }
-  const expected = Buffer.from(storedHash, "hex");
-  const actual = Buffer.from(hashSecret(secret), "hex");
+  const expected = Buffer.from(expectedHex, "hex");
+  const actual = Buffer.from(actualHex, "hex");
   return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+function secretMatches(
+  secret: string,
+  storedHash: string,
+  hashSecret: string,
+): boolean {
+  if (typeof storedHash !== "string") {
+    return false;
+  }
+  if (storedHash.startsWith(HASH_PREFIX)) {
+    return hashesMatch(
+      storedHash.slice(HASH_PREFIX.length),
+      hmacHash(secret, hashSecret),
+    );
+  }
+  if (/^[a-f0-9]{64}$/.test(storedHash)) {
+    return hashesMatch(storedHash, legacyHash(secret));
+  }
+  return false;
 }
 
 function parseToken(token: string): { id: string; secret: string } | null {
@@ -192,9 +237,11 @@ function parseToken(token: string): { id: string; secret: string } | null {
 
 export function createAgentKeyService(options: {
   store: AgentKeyStore;
+  hashSecret?: string;
   now?: () => Date;
 }): AgentKeyService {
   const now = options.now ?? (() => new Date());
+  const hashKey = requireHashSecret(options.hashSecret);
   return {
     async list(userId) {
       const records = await options.store.list(userId);
@@ -208,7 +255,7 @@ export function createAgentKeyService(options: {
         id,
         userId,
         name,
-        hash: hashSecret(secret),
+        hash: `${HASH_PREFIX}${hmacHash(secret, hashKey)}`,
         createdAt: now().toISOString(),
       };
       await options.store.create(record);
@@ -228,7 +275,11 @@ export function createAgentKeyService(options: {
   };
 }
 
-export function createAgentKeyAuthenticate(store: AgentKeyStore): Authenticate {
+export function createAgentKeyAuthenticate(
+  store: AgentKeyStore,
+  hashSecret?: string,
+): Authenticate {
+  const hashKey = requireHashSecret(hashSecret);
   return async (authorization) => {
     const token = bearerToken(authorization);
     if (!token) {
@@ -239,7 +290,7 @@ export function createAgentKeyAuthenticate(store: AgentKeyStore): Authenticate {
       return null;
     }
     const record = await store.get(parsed.id);
-    if (!record || !secretMatches(parsed.secret, record.hash)) {
+    if (!record || !secretMatches(parsed.secret, record.hash, hashKey)) {
       return null;
     }
     const user: AuthUser = { userId: record.userId, tokenType: "agent_key" };

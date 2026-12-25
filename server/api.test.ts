@@ -142,6 +142,12 @@ async function api(
 
 const as = (userId: string) => ({ authorization: `Bearer ${userId}` });
 
+function previewIds(body: unknown): string[] {
+  return (body as { previews: Array<{ id: string }> }).previews.map(
+    (preview) => preview.id,
+  );
+}
+
 describe("handleLabApi", () => {
   test("config reports the auth provider", async () => {
     const store = memoryStore();
@@ -327,6 +333,119 @@ describe("handleLabApi", () => {
     expect(await api(store, "GET", "/api/lab/previews/query-delete")).toEqual({
       status: 404,
       body: { error: "Preview not found: query-delete" },
+    });
+  });
+
+  test("searches and filters previews by query, tags, and ownership", async () => {
+    const store = memoryStore();
+    const authA = as(USER_A);
+    await api(store, "POST", "/api/lab/previews", {
+      ...authA,
+      body: {
+        title: "Hero banner",
+        description: "Landing page header",
+        tags: "landing,hero",
+      },
+    });
+    await api(store, "POST", "/api/lab/previews", {
+      ...authA,
+      body: {
+        title: "Pricing card",
+        description: "Monthly plans",
+        tags: "pricing,card",
+      },
+    });
+    await api(store, "POST", "/api/lab/previews", {
+      ...as(USER_B),
+      body: {
+        title: "Sign in form",
+        description: "Email login",
+        tags: "auth,form",
+      },
+    });
+    await store.create({ title: "Public sample", tags: "landing,sample" });
+
+    expect(
+      previewIds((await api(store, "GET", "/api/lab/previews", authA)).body),
+    ).toEqual(["hero-banner", "pricing-card", "public-sample"]);
+
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?q=hero", authA)).body,
+      ),
+    ).toEqual(["hero-banner"]);
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?q=monthly", authA)).body,
+      ),
+    ).toEqual(["pricing-card"]);
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?q=landing", authA)).body,
+      ),
+    ).toEqual(["hero-banner", "public-sample"]);
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?q=landing+hero", authA))
+          .body,
+      ),
+    ).toEqual(["hero-banner"]);
+
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?tag=landing", authA)).body,
+      ),
+    ).toEqual(["hero-banner", "public-sample"]);
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?tag=landing,hero", authA))
+          .body,
+      ),
+    ).toEqual(["hero-banner"]);
+    expect(
+      previewIds(
+        (
+          await api(
+            store,
+            "GET",
+            "/api/lab/previews?tag=pricing&tag=card",
+            authA,
+          )
+        ).body,
+      ),
+    ).toEqual(["pricing-card"]);
+    expect(
+      previewIds(
+        (
+          await api(
+            store,
+            "GET",
+            "/api/lab/previews?tags=landing&q=sample",
+            authA,
+          )
+        ).body,
+      ),
+    ).toEqual(["public-sample"]);
+
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?mine=true", authA)).body,
+      ),
+    ).toEqual(["hero-banner", "pricing-card"]);
+    expect(
+      previewIds(
+        (await api(store, "GET", "/api/lab/previews?mine=false", authA)).body,
+      ),
+    ).toEqual(["hero-banner", "pricing-card", "public-sample"]);
+    expect(await api(store, "GET", "/api/lab/previews?mine=true")).toEqual({
+      status: 401,
+      body: { error: "Sign in required" },
+    });
+    expect(
+      await api(store, "GET", "/api/lab/previews?mine=maybe", authA),
+    ).toEqual({
+      status: 400,
+      body: { error: "mine must be true or false" },
     });
   });
 

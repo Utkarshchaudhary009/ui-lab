@@ -11,6 +11,7 @@ import {
   updatePreview,
 } from "./scripts/lab-store.ts";
 import type { PreviewRecord, PreviewSummary } from "./src/lab/core.ts";
+import { applyPreviewFilters, parsePreviewFilters } from "./src/lab/filter.ts";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.statusCode = status;
@@ -89,8 +90,14 @@ function labApi(): Plugin {
           if (pathname === "/api/lab/previews") {
             if (method === "GET") {
               const previews = await listPreviews();
+              const filters = parsePreviewFilters(url.searchParams);
+              const filtered = applyPreviewFilters(
+                previews,
+                { ...filters, mine: false },
+                { userId: null },
+              );
               sendJson(res, 200, {
-                previews: previews.map((item) => summaryWithUrl(item, origin)),
+                previews: filtered.map((item) => summaryWithUrl(item, origin)),
               });
               return;
             }

@@ -228,6 +228,96 @@ describe("UI Lab MCP server", () => {
     }
   });
 
+  test("searches and filters previews by query, tags, and ownership", async () => {
+    const store = memoryStore();
+    await store.create({
+      id: "team-pricing",
+      title: "Team pricing",
+      tags: ["pricing"],
+      ownerId: "user_beta",
+      source: "export default function Preview() { return null; }",
+    });
+    await store.create({
+      id: "public-landing",
+      title: "Public landing",
+      tags: ["landing", "sample"],
+      source: "export default function Preview() { return null; }",
+    });
+    const { client, close } = await connect(store);
+    try {
+      await client.callTool({
+        name: "publish_preview",
+        arguments: {
+          source: "export default function Preview() { return <h1>Hi</h1>; }",
+          title: "Hero banner",
+          description: "Landing page header",
+          tags: ["landing", "hero"],
+        },
+      });
+
+      const all = payload(
+        await client.callTool({ name: "list_previews", arguments: {} }),
+      );
+      expect(
+        (all.previews as Array<{ id: string }>).map((item) => item.id),
+      ).toEqual(["hero-banner", "public-landing"]);
+
+      const searched = payload(
+        await client.callTool({
+          name: "list_previews",
+          arguments: { query: "landing header" },
+        }),
+      );
+      expect(
+        (searched.previews as Array<{ id: string }>).map((item) => item.id),
+      ).toEqual(["hero-banner"]);
+
+      const byDescription = payload(
+        await client.callTool({
+          name: "list_previews",
+          arguments: { query: "landing" },
+        }),
+      );
+      expect(
+        (byDescription.previews as Array<{ id: string }>).map(
+          (item) => item.id,
+        ),
+      ).toEqual(["hero-banner", "public-landing"]);
+
+      const taggedArray = payload(
+        await client.callTool({
+          name: "list_previews",
+          arguments: { tags: ["landing", "hero"] },
+        }),
+      );
+      expect(
+        (taggedArray.previews as Array<{ id: string }>).map((item) => item.id),
+      ).toEqual(["hero-banner"]);
+
+      const taggedString = payload(
+        await client.callTool({
+          name: "list_previews",
+          arguments: { tags: "landing,sample" },
+        }),
+      );
+      expect(
+        (taggedString.previews as Array<{ id: string }>).map((item) => item.id),
+      ).toEqual(["public-landing"]);
+
+      const mine = payload(
+        await client.callTool({
+          name: "list_previews",
+          arguments: { mine: true },
+        }),
+      );
+      expect(
+        (mine.previews as Array<{ id: string }>).map((item) => item.id),
+      ).toEqual(["hero-banner"]);
+    } finally {
+      await close();
+    }
+  });
+
   test("returns tool errors for previews owned by someone else", async () => {
     const store = memoryStore();
     await store.create({

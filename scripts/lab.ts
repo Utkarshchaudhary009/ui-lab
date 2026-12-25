@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter";
 import {
   createPreview,
   deletePreview,
@@ -32,7 +33,7 @@ function usage(): void {
   console.log(`UI Lab — publish and manage preview components
 
 Local (default, edits previews/<id>.tsx):
-  bun run lab list [--json]
+  bun run lab list [--search <text>] [--tag <tags>] [--json]
   bun run lab new <title> [--tags a,b]
   bun run lab publish <file> [--id <id>] [--title <title>]
   bun run lab rename <id> <new title>
@@ -43,7 +44,7 @@ Local (default, edits previews/<id>.tsx):
 Remote (set UI_LAB_URL and UI_LAB_TOKEN, or pass --url and --token):
   bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card
   bun run lab publish ./card.tsx --id pricing-card
-  bun run lab list [--json]
+  bun run lab list [--search <text>] [--tag <tags>] [--mine] [--json]
   bun run lab get pricing-card [--json]
   bun run lab rename pricing-card "New title"
   bun run lab rm pricing-card
@@ -60,6 +61,9 @@ function formatPreview(preview: PreviewSummary): string {
 
 const VALUE_FLAGS = new Set([
   "tags",
+  "tag",
+  "search",
+  "q",
   "file",
   "id",
   "title",
@@ -67,6 +71,22 @@ const VALUE_FLAGS = new Set([
   "url",
   "token",
 ]);
+
+export function listSearchParams(flags: Map<string, string>): URLSearchParams {
+  const params = new URLSearchParams();
+  const query = (flags.get("search") ?? flags.get("q") ?? "").trim();
+  if (query) {
+    params.set("q", query);
+  }
+  const tags = (flags.get("tag") ?? flags.get("tags") ?? "").trim();
+  if (tags) {
+    params.set("tag", tags);
+  }
+  if (flags.has("mine")) {
+    params.set("mine", "true");
+  }
+  return params;
+}
 
 export function splitArgs(argv: string[]): {
   positional: string[];
@@ -81,6 +101,10 @@ export function splitArgs(argv: string[]): {
     }
     if (arg === "--json") {
       flags.set("json", "true");
+      continue;
+    }
+    if (arg === "--mine") {
+      flags.set("mine", "true");
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -265,15 +289,27 @@ async function main(): Promise<void> {
   }
 
   if (command === "list" || command === "ls") {
-    const previews: (PreviewSummary | RemoteSummary)[] = isRemote(flags)
-      ? (
-          await remoteRequest<{ previews: RemoteSummary[] }>(
-            flags,
-            "GET",
-            "/api/lab/previews",
-          )
-        ).previews
-      : await listPreviews();
+    const params = listSearchParams(flags);
+    let previews: (PreviewSummary | RemoteSummary)[];
+    if (isRemote(flags)) {
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      previews = (
+        await remoteRequest<{ previews: RemoteSummary[] }>(
+          flags,
+          "GET",
+          `/api/lab/previews${suffix}`,
+        )
+      ).previews;
+    } else {
+      if (params.has("mine")) {
+        throw new Error("--mine only works with a hosted lab (set UI_LAB_URL)");
+      }
+      previews = applyPreviewFilters(
+        await listPreviews(),
+        parsePreviewFilters(params),
+        { userId: null },
+      );
+    }
     if (flags.has("json")) {
       console.log(JSON.stringify(previews, null, 2));
       return;

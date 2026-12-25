@@ -47,7 +47,7 @@ export function openApiDocument(origin: string) {
       title: "UI Lab API",
       version: "1.0.0",
       description:
-        "Publish, inspect, update, and delete React TSX UI previews and open their live URLs. Reads are public. Writes need an agent key from the UI Lab gallery (Agent keys) passed as Authorization: Bearer <key>, or a Clerk session, MCP, or OAuth token. Previews default-export a React component, may export meta { title, description, tags }, may import react and lucide-react, and can use Tailwind CSS v4 classes. MCP endpoint: /api/mcp.",
+        "Publish, search, filter, inspect, update, and delete React TSX UI previews and open their live URLs. Reads are public. Writes need an agent key from the UI Lab gallery (Agent keys) passed as Authorization: Bearer <key>, or a Clerk session, MCP, or OAuth token. Previews default-export a React component, may export meta { title, description, tags }, may import react and lucide-react, and can use Tailwind CSS v4 classes. MCP endpoint: /api/mcp.",
     },
     servers: [{ url: base, description: "UI Lab deployment" }],
     tags: [{ name: "previews" }, { name: "keys" }, { name: "mcp" }],
@@ -80,9 +80,42 @@ export function openApiDocument(origin: string) {
         get: {
           operationId: "listPreviews",
           tags: ["previews"],
-          summary: "List previews",
+          summary: "List, search, and filter previews",
           description:
-            "Returns public previews plus previews owned by the authenticated caller.",
+            "Returns public previews plus previews owned by the authenticated caller. Filter with `q`, `tag`/`tags`, and `mine`.",
+          parameters: [
+            {
+              name: "q",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+              description:
+                "Space-separated search terms; every term must match id, title, description, or tags (case-insensitive).",
+            },
+            {
+              name: "tag",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+              description:
+                "Only previews carrying this tag. Repeat the parameter or comma-separate to require all listed tags.",
+            },
+            {
+              name: "tags",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+              description: "Comma-separated alias for `tag`.",
+            },
+            {
+              name: "mine",
+              in: "query",
+              required: false,
+              schema: { type: "boolean", default: false },
+              description:
+                "Only previews owned by the authenticated caller. Requires authentication.",
+            },
+          ],
           responses: {
             "200": {
               description: "Visible previews",

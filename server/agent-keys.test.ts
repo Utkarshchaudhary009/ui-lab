@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   createAgentKeyAuthenticate,
   createAgentKeyService,
@@ -9,12 +10,14 @@ import type { Authenticate, AuthUser } from "./auth";
 
 const USER_A = "user_alpha";
 const USER_B = "user_beta";
+const TEST_HASH_SECRET = "test-hash-secret-0123456789";
 
 describe("agent key service", () => {
   test("creates hashed per-user keys and revokes them", async () => {
     const store = createMemoryAgentKeyStore();
     const service = createAgentKeyService({
       store,
+      hashSecret: TEST_HASH_SECRET,
       now: () => new Date("2026-12-24T12:00:00.000Z"),
     });
 
@@ -34,7 +37,7 @@ describe("agent key service", () => {
     expect(record).toEqual({
       ...created.key,
       userId: USER_A,
-      hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      hash: expect.stringMatching(/^hmac-sha256:[a-f0-9]{64}$/),
     });
     expect(record?.hash).not.toContain(secret);
 
@@ -63,8 +66,11 @@ describe("agent key service", () => {
 describe("agent key authentication", () => {
   test("authenticates a valid key and rejects bad, revoked, and malformed keys", async () => {
     const store = createMemoryAgentKeyStore();
-    const service = createAgentKeyService({ store });
-    const authenticate = createAgentKeyAuthenticate(store);
+    const service = createAgentKeyService({
+      store,
+      hashSecret: TEST_HASH_SECRET,
+    });
+    const authenticate = createAgentKeyAuthenticate(store, TEST_HASH_SECRET);
 
     const created = await service.create(USER_A, "Laptop");
     expect(await authenticate(`Bearer ${created.token}`)).toEqual({
@@ -99,6 +105,53 @@ describe("agent key authentication", () => {
     });
   });
 
+  test("binds hashes to the configured secret and requires it", async () => {
+    expect(() =>
+      createAgentKeyService({ store: createMemoryAgentKeyStore() }),
+    ).toThrow("LAB_KEY_HASH_SECRET must be configured");
+    expect(() =>
+      createAgentKeyAuthenticate(createMemoryAgentKeyStore()),
+    ).toThrow("LAB_KEY_HASH_SECRET must be configured");
+
+    const store = createMemoryAgentKeyStore();
+    const service = createAgentKeyService({
+      store,
+      hashSecret: TEST_HASH_SECRET,
+    });
+    const created = await service.create(USER_A, "Bound");
+
+    expect(
+      await createAgentKeyAuthenticate(
+        store,
+        TEST_HASH_SECRET,
+      )(`Bearer ${created.token}`),
+    ).toEqual({ userId: USER_A, tokenType: "agent_key" });
+    expect(
+      await createAgentKeyAuthenticate(
+        store,
+        "different-secret-987654321",
+      )(`Bearer ${created.token}`),
+    ).toBeNull();
+  });
+
+  test("accepts legacy SHA-256 hashes created before the hash secret", async () => {
+    const store = createMemoryAgentKeyStore();
+    const id = "0123456789abcdef";
+    const secret = "a".repeat(43);
+    await store.create({
+      id,
+      userId: USER_A,
+      name: "Legacy key",
+      createdAt: "2026-12-24T12:00:00.000Z",
+      hash: createHash("sha256").update(secret).digest("hex"),
+    });
+    const authenticate = createAgentKeyAuthenticate(store, TEST_HASH_SECRET);
+    expect(await authenticate(`Bearer uilab_${id}_${secret}`)).toEqual({
+      userId: USER_A,
+      tokenType: "agent_key",
+    });
+  });
+
   test("ignores records without a valid hash", async () => {
     const store = createMemoryAgentKeyStore();
     await store.create({
@@ -108,7 +161,7 @@ describe("agent key authentication", () => {
       createdAt: "2026-12-24T12:00:00.000Z",
       hash: "",
     });
-    const authenticate = createAgentKeyAuthenticate(store);
+    const authenticate = createAgentKeyAuthenticate(store, TEST_HASH_SECRET);
     const token = `uilab_0123456789abcdef_${"a".repeat(43)}`;
     expect(await authenticate(`Bearer ${token}`)).toBeNull();
   });
@@ -149,6 +202,7 @@ describe("agent keys API", () => {
   test("requires a browser session and manages keys", async () => {
     const service = createAgentKeyService({
       store: createMemoryAgentKeyStore(),
+      hashSecret: TEST_HASH_SECRET,
     });
     expect(await call(service, "GET", "/api/lab/keys")).toEqual({
       status: 401,

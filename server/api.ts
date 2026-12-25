@@ -4,6 +4,7 @@ import {
   type PreviewSummary,
   validateId,
 } from "../src/lab/core.js";
+import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter.js";
 import type { Authenticate, AuthUser } from "./auth.js";
 import type { CreateInput, PreviewStore, UpdateInput } from "./github-store.js";
 
@@ -141,10 +142,17 @@ export async function handleLabApi(
         const visible = previews.filter((item) =>
           user ? !item.ownerId || item.ownerId === user.userId : !item.ownerId,
         );
+        const filtered = applyPreviewFilters(
+          visible,
+          parsePreviewFilters(url.searchParams),
+          { userId: user?.userId },
+        );
         return {
           status: 200,
           body: {
-            previews: visible.map((item) => withSummaryUrl(item, origin, user)),
+            previews: filtered.map((item) =>
+              withSummaryUrl(item, origin, user),
+            ),
           },
         };
       }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { splitArgs } from "./lab";
+import { listSearchParams, splitArgs } from "./lab";
 
 describe("splitArgs", () => {
   test("parses positionals and known flags", () => {
@@ -32,8 +32,8 @@ describe("splitArgs", () => {
   });
 
   test("rejects unknown and missing option values", () => {
-    expect(() => splitArgs(["new", "Banner", "--tag", "hero"])).toThrow(
-      "Unknown option: --tag",
+    expect(() => splitArgs(["new", "Banner", "--nope", "hero"])).toThrow(
+      "Unknown option: --nope",
     );
     expect(() => splitArgs(["list", "--jsno"])).toThrow(
       "Unknown option: --jsno",
@@ -48,5 +48,31 @@ describe("splitArgs", () => {
       positional: ["new", "--not-a-flag"],
       flags: new Map(),
     });
+  });
+
+  test("builds remote list search and filter params", () => {
+    const { positional, flags } = splitArgs([
+      "list",
+      "--search",
+      "hero card",
+      "--tag",
+      "landing,hero",
+      "--mine",
+      "--json",
+    ]);
+    expect(positional).toEqual(["list"]);
+    const params = listSearchParams(flags);
+    expect(params.get("q")).toBe("hero card");
+    expect(params.get("tag")).toBe("landing,hero");
+    expect(params.get("mine")).toBe("true");
+    expect(params.toString()).toBe("q=hero+card&tag=landing%2Chero&mine=true");
+  });
+
+  test("supports query and tags aliases for list", () => {
+    const { flags } = splitArgs(["list", "--q", "form", "--tags", "auth"]);
+    const params = listSearchParams(flags);
+    expect(params.get("q")).toBe("form");
+    expect(params.get("tag")).toBe("auth");
+    expect(params.has("mine")).toBe(false);
   });
 });

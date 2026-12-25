@@ -11,7 +11,7 @@ import type {
 import type { PreviewStore } from "./github-store.js";
 
 const SERVER_INSTRUCTIONS =
-  "UI Lab publishes throwaway React UI previews and returns live URLs. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. To publish, call publish_preview, then reply to the user with the returned url (and embedUrl when they want it standalone). Use update_preview with the same id to revise, list_previews to see your previews, and delete_preview to clean up experiments.";
+  "UI Lab publishes throwaway React UI previews and returns live URLs. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. To publish, call publish_preview, then reply to the user with the returned url (and embedUrl when they want it standalone). Use update_preview with the same id to revise, list_previews to search/filter your visible previews by query, tags, or ownership, and delete_preview to clean up experiments.";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -74,11 +74,42 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
     {
       title: "List previews",
       description:
-        "List previews visible to you (your previews and public samples), with ids, titles, tags, and live URLs.",
-      inputSchema: {},
+        "List previews visible to you (your previews and public samples), with ids, titles, tags, and live URLs. Optionally search metadata with `query` (all terms must match id, title, description, or tags) and filter by `tags` or `mine`.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe(
+            "Search terms (space-separated; all must match id, title, description, or tags, case-insensitive)",
+          ),
+        tags: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe(
+            "Only previews carrying all these tags (array or comma-separated string)",
+          ),
+        mine: z.boolean().optional().describe("Only previews you own"),
+      },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async () => resultFor(await callApi("GET", "/api/lab/previews")),
+    async (args) => {
+      const params = new URLSearchParams();
+      const query = args.query?.trim();
+      if (query) {
+        params.set("q", query);
+      }
+      if (args.tags !== undefined) {
+        const tags = Array.isArray(args.tags) ? args.tags.join(",") : args.tags;
+        if (tags.trim()) {
+          params.set("tag", tags);
+        }
+      }
+      if (args.mine) {
+        params.set("mine", "true");
+      }
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      return resultFor(await callApi("GET", `/api/lab/previews${suffix}`));
+    },
   );
 
   server.registerTool(

@@ -48,6 +48,15 @@ describe("discovery documents", () => {
     });
     const create = JSON.stringify(spec.paths["/api/lab/previews"]);
     expect(create).toContain("bearerAuth");
+    const list = spec.paths["/api/lab/previews"] as {
+      get: { parameters: Array<{ name: string }> };
+    };
+    expect(list.get.parameters.map((parameter) => parameter.name)).toEqual([
+      "q",
+      "tag",
+      "tags",
+      "mine",
+    ]);
   });
 
   test("poppy lists MCP and OpenAPI endpoints", () => {
