@@ -1,0 +1,557 @@
+namespace uilab.skills
+
+@derive(std.Json)
+pub struct GuideInfo {
+    pub name: str
+    pub description: str
+}
+
+@derive(std.Json)
+pub struct SkillDocument {
+    pub name: str
+    pub full: bool
+    pub content: str
+}
+
+@derive(std.Json)
+pub struct InstallResult {
+    pub path: str
+}
+
+pub const STUB: str = r#"---
+name: ui-lab
+description: Publish, inspect, update, search, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, update or delete a hosted preview, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
+---
+
+# UI Lab
+
+Fast workbench for drafting UI components and seeing them instantly. A preview is one TSX file with a default-exported React component and optional `meta` (title, description, tags). Publishing returns a live URL: `<lab-host>/p/<id>`, with `<lab-host>/embed/<id>` for standalone embeds. The hosted lab is https://ui-lab-psi.vercel.app.
+
+## Start here
+
+This file is a discovery stub, not the usage guide. Before running any `uilab` command other than `skills list/get/install`, load the guide that matches the installed binary:
+
+```bash
+uilab skills get core             # start here: workflows, commands, verification, troubleshooting
+uilab skills get core --full      # include the full command reference and JSON shapes
+uilab skills get authoring        # preview TSX contract, meta extraction, limits, Tailwind
+uilab skills get troubleshooting  # error messages and recovery steps
+```
+
+Run `uilab skills list` to see everything available on the installed version. The CLI serves this content, so the instructions always match the installed version; this stub cannot go stale.
+
+## Install and sign in
+
+```bash
+curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uilab login uilab_...             # create an agent key in the gallery: Sign in -> Agent keys
+uilab list --mine                 # verify the key works
+```
+
+Install the discovery stub for your agent with `uilab skills install` (defaults to `~/.config/opencode/skills/ui-lab/SKILL.md`, or `$XDG_CONFIG_HOME/opencode/skills/ui-lab/SKILL.md` when `XDG_CONFIG_HOME` is absolute; pass `--dir <skills-root>` for other agents or project-local skills). The installed stub is a static snapshot: re-run `uilab skills install` after `uilab upgrade` to refresh it.
+
+## Why uilab
+
+- Single static binary, works from any directory, defaults to the hosted lab.
+- Agent-friendly: non-interactive, deterministic exit codes, `--json` on the data commands that return JSON (`help` and `version` print plain text), errors on stderr.
+- Previews render in isolated same-origin iframes; Tailwind v4 utilities work with no build step.
+- Agent keys are per-user and revocable immediately from the gallery.
+"#;
+
+pub const CORE: str = r#"# UI Lab CLI guide
+
+UI Lab publishes React previews to a hosted lab and gives each one a stable URL. A preview is one TSX file with a default-exported React component and optional `meta` (title, description, tags). Tailwind v4 utilities work out of the box; previews may import only `react` and `lucide-react`.
+
+Default lab: https://ui-lab-psi.vercel.app
+
+## Setup and authentication
+
+If `uilab` is not already on PATH (or use `"$HOME/.local/bin/uilab"` for a single command):
+
+```bash
+curl -fsSL https://ui-lab-psi.vercel.app/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Create an agent key in the hosted gallery: **Sign in** -> **Agent keys** -> create, then copy the one-time token. Save it once:
+
+```bash
+uilab login uilab_<id>_<secret>
+uilab list --mine
+```
+
+`uilab login` verifies the key against the lab before saving it to `~/.config/ui-lab/uilab.config.json` (mode 0600; `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute). It never prints the token. `uilab logout` removes the saved key.
+
+Precedence for both URL and token: command flag (`--url`, `--token`) > environment (`UI_LAB_URL`, `UI_LAB_TOKEN`) > saved config > default URL. For ephemeral agents or CI, skip `login` and export `UI_LAB_TOKEN` (and `UI_LAB_URL` for another lab). Never put tokens in source files, command logs, or shared previews.
+
+## Author and publish
+
+Write a component file, for example `pricing-card.tsx`:
+
+```tsx
+export const meta = {
+  title: "Pricing card",
+  description: "Plan card with billing toggle",
+  tags: ["marketing", "card"],
+};
+
+export default function Preview() {
+  return (
+    <div className="mx-auto max-w-sm rounded-2xl border border-slate-200 p-6 shadow-sm">
+      <h2 className="text-lg font-semibold text-slate-900">Pro</h2>
+      <p className="mt-2 text-sm text-slate-600">Everything you need to ship.</p>
+    </div>
+  );
+}
+```
+
+Publish it:
+
+```bash
+uilab publish ./pricing-card.tsx --title "Pricing card" --tags marketing,card
+# Published previews/pricing-card.tsx
+# Open https://ui-lab-psi.vercel.app/p/pricing-card
+```
+
+- `--title`, `--description`, and `--tags` override values in `meta`. When omitted, the server reads them from the source's `meta` export.
+- A title must reach the server one way or another: from `meta.title`, `--title`, or `uilab publish file.tsx --id some-id` (which humanizes the id). Otherwise the publish fails with `Title is required`.
+- Omit `--id` to create a new preview. The id is a slug of the title; if taken, the server adds `-2`, `-3`, and so on. Always read the real id from the command output or `--json` instead of assuming it.
+- Get a live URL in the output: view page `<lab-host>/p/<id>`, standalone embed `<lab-host>/embed/<id>`.
+- Capabilities are fixed: Tailwind v4 utilities, `react`, and `lucide-react` imports only. No other packages, CSS imports, or build step.
+
+## Read back and verify
+
+After every publish, read the stored preview back before sharing it:
+
+```bash
+uilab get pricing-card                 # raw TSX source on stdout
+uilab get pricing-card --json          # full record: id, title, description, tags, source, timestamps, file, url, canManage
+```
+
+Confirm the id, title, tags, and source match what you intended, then report `<lab-host>/p/<id>`. To test the rendered page from a shell, fetch the URL and expect HTTP 200; rendering happens client-side.
+
+## Update, rename, create placeholders, remove
+
+```bash
+# Read the current source, edit locally, then replace it in place
+uilab get pricing-card > pricing-card.tsx
+# ... edit pricing-card.tsx ...
+uilab publish ./pricing-card.tsx --id pricing-card
+
+# Create a preview with a server-generated starter template
+uilab new "Hero section" --tags landing,hero
+
+# Change only the title (id and URL stay the same)
+uilab rename pricing-card "Plans and pricing"
+
+# Delete a preview
+uilab rm pricing-card
+
+# Print a preview URL without opening a browser
+uilab open pricing-card
+```
+
+Facts to rely on:
+
+- `publish --id <id>` is an upsert: it updates an existing preview you own, and creates it with that exact id when it does not exist (or when the id is not found).
+- Publishing always replaces the stored source. If the new source has a `meta` export, its `title`, `description`, and `tags` update the record; explicit flags win; values absent from both the new source's meta and flags keep their stored values. Pass `--description ""` or `--tags ""` to clear those fields.
+- Only the owner can update or delete a preview. An unowned public preview is claimed by the first signed-in update. Editing someone else's preview fails with 403.
+- `rename` rewrites `meta.title` inside the stored source when it can find a simple title property, and does not change the id or URL.
+- `rm` is permanent. Prefer cleaning up throwaway previews you published during testing.
+
+## Find previews
+
+```bash
+uilab list
+uilab list --search "pricing card"
+uilab list --tag marketing,card
+uilab list --mine
+uilab list --search hero --tag landing --mine --json
+```
+
+- `--search` / `--q`: space-separated terms; every term must appear (case-insensitive) in the preview's id, title, description, or tags.
+- `--tag` / `--tags`: comma-separated tags; every listed tag must be present. Tags are stored lowercase.
+- `--mine`: only previews owned by the authenticated user. Requires a valid agent key or session.
+- Without a key, `list` shows only public (unowned) previews. With a key, it shows your previews plus public previews.
+- Output is one line per preview: padded id, title, and `[tags]`. `--json` prints the summary array for scripts.
+
+## JSON output and exit codes
+
+Add `--json` to `list`, `get`, `publish`, `new`, `rename`, `rm`, `open`, `login`, `logout`, `upgrade`, `skills list`, `skills get`, and `skills install` for machine-readable output. Keep stdout for data and stderr for errors.
+
+- Exit `0`: success.
+- Exit `2`: usage error (unknown command/option, missing value or argument).
+- Exit `1`: runtime, file, network, auth, ownership, or validation error.
+
+Option parsing accepts both `--flag value` and `--flag=value`. `--` ends option parsing. Unknown options are rejected rather than ignored. Legacy aliases: `ls` (list), `show` (get), `push` (publish), `mv` (rename), `delete` (rm), `skill` (skills).
+
+## Keep the CLI current and teach agents
+
+```bash
+uilab version
+uilab upgrade                          # downloads the latest release, verifies sha256, replaces the binary in place
+uilab skills list                      # guides served by this installed binary
+uilab skills get core --full           # complete command, option, JSON, and limit reference
+uilab skills get authoring             # preview TSX contract and examples
+uilab skills get troubleshooting       # errors and recovery
+uilab skills install                   # write the discovery SKILL.md for agents
+```
+
+Agent skill setup: `uilab skills install` writes the discovery stub to `~/.config/opencode/skills/ui-lab/SKILL.md`. Pass `--dir <skills-root>` to target another skills root, such as `~/.claude/skills` or a project's `.opencode/skills`. Agents load `uilab skills get core` from the installed binary so their instructions stay in sync with the binary version.
+
+## Repo-local CLI
+
+Inside the UI Lab repository, `bun run lab <command>` exposes the same CRUD commands. Without `UI_LAB_URL` or `--url` it edits `previews/<id>.tsx` locally instead of calling a hosted lab; with `UI_LAB_URL` (and `UI_LAB_TOKEN` for mutations) it calls the hosted API like `uilab`. For hosted work, prefer `uilab`.
+"#;
+
+pub const CORE_REFERENCE: str = r#"# Full command reference
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `uilab login <token>` | Verify an agent key and save token + lab URL to config; `--token` also accepted |
+| `uilab logout` | Remove the saved token from config |
+| `uilab list [options]` | List previews; alias `ls` |
+| `uilab get <id> [--json]` | Print a preview's raw source (default) or full JSON record; alias `show` |
+| `uilab publish <file> [options]` | Create or update a preview from a TSX file; alias `push` |
+| `uilab new <title> [--tags a,b]` | Create a preview with a starter template |
+| `uilab rename <id> <new title>` | Change title; alias `mv` |
+| `uilab rm <id>` | Delete a preview; alias `delete` |
+| `uilab open <id> [--json]` | Print the preview URL (does not launch a browser) |
+| `uilab upgrade` | Self-update from the latest GitHub Release with sha256 verification |
+| `uilab version` | Print `uilab <version>`; also `-V`/`--version` |
+| `uilab help` | Print usage; also `-h`/`--help` |
+| `uilab skills list` | List agent guides |
+| `uilab skills get <name> [--full]` | Print a guide (`core`, `authoring`, `troubleshooting`) |
+| `uilab skills install [--dir <dir>]` | Write the discovery stub to `<dir>/ui-lab/SKILL.md` |
+
+## Options
+
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `--search <text>`, `--q <text>` | list | Space-separated terms, all must match id/title/description/tags |
+| `--tag <a,b>`, `--tags <a,b>` | list | Comma-separated tags, all must be present |
+| `--mine` | list | Only previews owned by the authenticated user |
+| `--id <id>` | publish | Upsert target; creates with this id if missing |
+| `--title <title>` | publish, new, rename | Title override / title |
+| `--description <text>` | publish | Description override; `""` clears on update |
+| `--tags <a,b>` | publish, new | Tags override; `""` clears on update |
+| `--file <path>` | publish | File path alternative to the positional argument |
+| `--url <url>` | all remote commands | Lab base URL override (`UI_LAB_URL`) |
+| `--token <token>` | all remote commands | Agent key override (`UI_LAB_TOKEN`) |
+| `--json` | output commands | Machine-readable JSON on stdout |
+| `--full` | skills get | Include the full reference for `core` |
+| `--dir <dir>` | skills install | Skills root directory (default `~/.config/opencode/skills`) |
+| `-h`, `--help` | all | Print usage |
+| `-V`, `--version` | all | Print version |
+
+Precedence: flags > environment (`UI_LAB_URL`, `UI_LAB_TOKEN`) > saved config > built-in default URL. `UI_LAB_UPGRADE_BASE_URL` overrides the release base URL for `uilab upgrade`.
+
+## JSON shapes
+
+- `list --json`: array of `{ id, title, description?, tags, file, updatedAt?, url, canManage? }`
+- `get --json`, `publish --json`, `new --json`, `rename --json`: `{ id, title, description?, tags, source, createdAt, updatedAt, file, url, canManage? }`
+- `rm --json`: summary `{ id, title, description?, tags, file, updatedAt?, url, canManage? }`
+- `open --json`: `{ id, url }`
+- `login --json`: `{ url, loggedIn: true }`
+- `logout --json`: `{ loggedOut: true }`
+- `upgrade --json`: `{ path, sha256 }`
+- `skills list --json`: array of `{ name, description }`
+- `skills get <name> --json`: `{ name, full, content }`
+- `skills install --json`: `{ path }`
+- Errors are printed to stderr as plain text and exit non-zero; remote API error bodies are `{ "error": "..." }` on the HTTP API, which the CLI unwraps into the error message.
+
+## Validation limits
+
+- Preview id: `^[a-z0-9][a-z0-9-]*$`; auto-generated from the title slug, with `-2`, `-3`, ... on conflicts.
+- Title: required; whitespace collapsed; 80 characters max.
+- Description: optional; whitespace collapsed; 200 characters max; empty string clears it.
+- Tags: up to 8; lowercased, whitespace collapsed, deduplicated, empty tags dropped; comma-separated on the CLI.
+- Source: non-empty; 200,000 characters max; stored verbatim (BOM stripped).
+- Previews can import only `react` and `lucide-react`; Tailwind v4 utility classes are available at view time.
+
+## Config and environments
+
+- Config file: `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute, else `~/.config/ui-lab/uilab.config.json`; created with mode `0600`.
+- Config JSON: `{ "token"?: "uilab_...", "url"?: "https://..." }`.
+- `UI_LAB_TOKEN`, `UI_LAB_URL` override saved values; flags override both.
+- `login`/`logout` require `HOME` or an absolute `XDG_CONFIG_HOME`; `skills install` also accepts `--dir` when neither is set.
+- The hosted lab is `https://ui-lab-psi.vercel.app` by default.
+"#;
+
+pub const AUTHORING: str = r#"# Authoring UI Lab previews
+
+A preview is a single TSX source. It must default-export a React component. It may export `meta` with `title`, `description`, and `tags`. The server stores the source as text; the browser compiles and renders it at view time.
+
+## Contract
+
+- Default-export a React component (function or class, function preferred). `export default function Preview() { ... }` is the conventional form.
+- Optional `meta` export:
+
+  ```tsx
+  export const meta = {
+    title: "Pricing card",
+    description: "Plan card with billing toggle",
+    tags: ["marketing", "card"],
+  };
+  ```
+
+- The server extracts `meta` from the source with a literal pattern: `title` and `description` as quoted strings, `tags` as an array of quoted strings. Keep them as plain string literals; computed expressions are not parsed for metadata.
+- Publisher flags (`--title`, `--description`, `--tags`) override source meta. Publishing needs a title from one of `meta.title`, `--title`, or an explicit `--id` (humanized). A missing title fails with `Title is required`.
+- Stored source must be non-empty and at most 200,000 characters.
+- Title is whitespace-collapsed and at most 80 characters; description is whitespace-collapsed and at most 200 characters; tags are lowercased, deduplicated, and capped at 8.
+
+## Runtime environment
+
+- Imports allowed: `react` and `lucide-react`. Nothing else resolves at runtime; unsupported imports throw when the preview renders.
+- Styling: Tailwind CSS v4 utilities work in every preview with no build step. Use standard class names; avoid external stylesheets, CSS imports, and inline `<link>` tags.
+- Rendering: previews run in a same-origin iframe. Tailwind responsive variants (`sm:`, `md:`, `lg:`) respond to the gallery viewport switcher (Mobile 390px, Tablet 768px, Desktop 1280px, Full width), not the outer window, so build responsive layouts normally.
+- Errors: a TSX syntax error, import failure, or render exception appears inside the preview with its stack trace instead of breaking the gallery. Read the stored source with `uilab get <id>`, fix, and republish with `--id <id>`.
+
+## Example with state and an icon
+
+```tsx
+import { useState } from "react";
+import { Check } from "lucide-react";
+
+export const meta = {
+  title: "Pricing card",
+  description: "Plan card with monthly and annual billing toggle",
+  tags: ["marketing", "card"],
+};
+
+export default function Preview() {
+  const [annual, setAnnual] = useState(true);
+  const price = annual ? 16 : 20;
+  return (
+    <div className="mx-auto max-w-sm rounded-2xl border border-slate-200 p-6 shadow-sm">
+      <h2 className="text-lg font-semibold text-slate-900">Pro</h2>
+      <p className="mt-1 text-sm text-slate-600">Everything you need to ship.</p>
+      <p className="mt-4 text-3xl font-semibold tracking-tight text-slate-900">
+        ${price}
+        <span className="text-base font-normal text-slate-500">/seat/mo</span>
+      </p>
+      <ul className="mt-4 space-y-2 text-sm text-slate-700">
+        {["Unlimited previews", "Embed URLs", "Agent keys"].map((item) => (
+          <li key={item} className="flex items-center gap-2">
+            <Check className="h-4 w-4 text-emerald-600" />
+            {item}
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        onClick={() => setAnnual((value) => !value)}
+        className="mt-6 w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+      >
+        {annual ? "Annual billing" : "Monthly billing"}
+      </button>
+    </div>
+  );
+}
+```
+
+## Starter templates and ids
+
+- `uilab new "Hero section" --tags landing,hero` creates a server-side starter preview with `meta` and a placeholder component. List it with `uilab list --mine --json` to find the id, then `uilab get <id> > hero.tsx`, edit, and `uilab publish ./hero.tsx --id <id>`.
+- Prefer an explicit `--id` for predictable updates; it must match `^[a-z0-9][a-z0-9-]*$`. Without `--id`, the id is slugged from the title and conflict-suffixed; read it from the publish output before sharing.
+
+## Checklist before publishing
+
+1. The file default-exports a React component.
+2. `meta` (if present) is plain literals and the title is meaningful (80 characters or fewer).
+3. Only `react` and `lucide-react` are imported; styling uses Tailwind utilities.
+4. Publish, then verify with `uilab get <id> --json` and open `<lab-host>/p/<id>`.
+"#;
+
+pub const TROUBLESHOOTING: str = r#"# UI Lab CLI troubleshooting
+
+Find the exact error text in the table, apply the fix, then verify with `uilab list --mine --json` or `uilab get <id> --json`. Run `uilab help` or `uilab skills get core --full` for syntax.
+
+## Authentication and ownership
+
+| Error / symptom | Cause | Fix |
+| --- | --- | --- |
+| `Agent key required or invalid. Create one under Agent keys in the gallery, then run: uilab login <token>` (exit 1) | Missing, malformed, revoked, or wrong-lab agent key; auth endpoint returned 401 | Create a new key in the hosted gallery (**Sign in** -> **Agent keys**), then `uilab login <token>` or export `UI_LAB_TOKEN`. Confirm `UI_LAB_URL` points at the same lab. Verify with `uilab list --mine`. |
+| `Sign in required` (HTTP API or `bun run lab`; `uilab` maps all 401s to the agent-key message) | Mutation or `--mine` without a valid key/session | Same as above; reads of public previews work without a key, mutations never do. |
+| `You can only change previews you own` (exit 1) | Updating or deleting a preview owned by another account | Use an id you own, omit `--id` / choose a new `--id` to publish your own preview. Unowned public previews can be claimed by updating them while signed in. |
+| `Preview not found: <id>` (exit 1) | Wrong id, or preview was deleted | Find the id with `uilab list --search <text> --json` (add `--mine` for your previews). `publish --id <missing-id>` creates it; `get`, `rename`, `rm`, and `open` require an existing id. |
+| Login prints `Logged in to ...` but commands fail as unauthenticated | `UI_LAB_TOKEN` or `--token` overrides the saved config | Unset or override the environment variable/flag, or log in to the lab named by `UI_LAB_URL`. |
+| `Could not parse config file.` (exit 1) | Corrupt `~/.config/ui-lab/uilab.config.json` | Run `uilab logout` to remove it, or repair the JSON, then `uilab login <token>` again. |
+| `HOME is not set; cannot locate the config file.` or `HOME is not set; pass --dir to choose a skills directory.` | Neither `HOME` nor an absolute `XDG_CONFIG_HOME` is set | Set `HOME` or an absolute `XDG_CONFIG_HOME`; for skills install pass `--dir <dir>`. For ephemeral runs use `UI_LAB_TOKEN`/`--token` instead of `login`. |
+
+## Usage and input errors (exit 2)
+
+| Error / symptom | Cause | Fix |
+| --- | --- | --- |
+| `Unknown command: <name>` | Mistyped verb | Run `uilab help`; aliases: `ls`, `show`, `push`, `mv`, `delete`, `skill`. |
+| `Unknown option: --<name>` | Flag typo or flag used with the wrong command | Check `uilab skills get core --full` for the option table. Use `--` before positional arguments that start with `-`. |
+| `--<name> needs a value` | Value flag was last or followed by nothing | Pass `--flag value` or `--flag=value`. |
+| `Unknown skills command: <name>` or `Unknown skill: <name>` | Bad subcommand or guide name | Run `uilab skills list`; guides are `core`, `authoring`, `troubleshooting`. |
+| `Missing preview id`, `Usage: uilab ...` | Required positional argument omitted or extra positional arguments supplied | Match the usage string exactly; for example `uilab rm <id>` takes exactly one id. |
+| `Missing title...`, `Missing agent key...`, or `Missing source file...` | Required argument or `--file` omitted | Supply the missing value; see the error's usage example. |
+
+## Validation and content
+
+| Error / symptom | Cause | Fix |
+| --- | --- | --- |
+| `Title is required` | Publish without `meta.title`, `--title`, or `--id` | Add `title` to `meta`, pass `--title "..."`, or pass `--id <slug>`. |
+| `Title must be 80 characters or fewer` or `Description must be 200 characters or fewer` | Value too long after whitespace collapsing | Shorten it. |
+| `Source is required` or `Source must be 200,000 characters or fewer` | Empty file or file too large | Check the file passed to `publish`; trim or generate the component instead of pasting large data. |
+| `Invalid preview id: ...` | `--id` does not match `^[a-z0-9][a-z0-9-]*$` | Use lowercase letters, digits, and hyphens only, starting with a letter or digit. |
+| `Could not read source file: <path>` (exit 1) | Wrong path, directory instead of file, or permission problem | Check the path relative to the current directory; `uilab publish "$PWD/card.tsx"` avoids ambiguity. |
+| Preview shows a compile, import, or render error in the iframe | TSX syntax error, unsupported import, or runtime exception | Only `react` and `lucide-react` resolve. Read with `uilab get <id>`, fix the source, republish with `--id <id>`. |
+| Publish succeeded but the URL shows unexpected title or tags | Source `meta` or flags overrode the record; auto-slug collision added a suffix | Read `uilab get <id> --json`; keep `meta` and flags consistent; use the returned id/URL. |
+
+## Update and delete behavior
+
+- Publishing replaces the whole source, so always read the current source with `uilab get <id>` before editing and republishing with `--id <id>`.
+- To update only the title, use `uilab rename <id> "New title"`; it preserves source and id.
+- To clear a description or tags on update, pass `--description ""` or `--tags ""` to `publish --id <id>`.
+- `rm` is permanent; deleting a preview makes its `/p/<id>` and `/embed/<id>` URLs return not found.
+- A renamed preview keeps its id and URL; if you need a new slug, publish a new preview.
+
+## Network, installation, and binary
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Request failed, connection errors, or TLS errors | Wrong `UI_LAB_URL`, offline network, or proxy/DNS issue | Verify `curl -fsS "$UI_LAB_URL/api/lab/config"` reaches the lab; pass `--url https://ui-lab-psi.vercel.app` to target the hosted lab. |
+| `Could not build the request.` or `Could not build the download request.` | Invalid URL from `--url`/`UI_LAB_URL` or upgrade base | Use an absolute `https://` base URL. |
+| `Unsupported platform...` or `Could not determine where uilab is installed.` on upgrade | Platform or install path not supported for self-update | Reinstall with the install script instead of `uilab upgrade`. |
+| Release download or checksum errors on upgrade | Network truncation or mismatch; upgrade aborts without replacing | Retry `uilab upgrade`; if it persists, reinstall with the install script. |
+| Feature or help flag missing | Older binary | Run `uilab version`, then `uilab upgrade`; skill content comes from the installed binary so it matches that version. |
+"#;
+
+pub fn catalog() -> Vec<GuideInfo> {
+    let guides: Vec<GuideInfo> = Vec.new()
+    guides.push(GuideInfo {
+        name: "core",
+        description: "Workflows, commands, and verification for publishing previews (start here)",
+    })
+    guides.push(GuideInfo {
+        name: "authoring",
+        description: "Preview TSX contract, meta extraction, limits, and Tailwind rules",
+    })
+    guides.push(GuideInfo {
+        name: "troubleshooting",
+        description: "Error messages and recovery for auth, ownership, and source issues",
+    })
+    guides
+}
+
+pub fn get(name: str, full: bool) -> Option<str> {
+    match name.trim() {
+        "core" => {
+            if full {
+                Option.Some("${CORE}\n${CORE_REFERENCE}")
+            } else {
+                Option.Some(CORE.clone())
+            }
+        },
+        "authoring" => Option.Some(AUTHORING.clone()),
+        "troubleshooting" => Option.Some(TROUBLESHOOTING.clone()),
+        _ => Option.None,
+    }
+}
+
+priv fn env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                Option.Some(value.clone())
+            } else {
+                Option.None
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+pub fn default_root() -> Option<str> needs { std.sys.Env } {
+    match env_nonempty("XDG_CONFIG_HOME") {
+        .Some(xdg) => {
+            if xdg.starts_with("/") {
+                return Option.Some(std.path.join(xdg, "opencode/skills"))
+            }
+        },
+        .None => (),
+    }
+    match env_nonempty("HOME") {
+        .Some(home) => Option.Some(std.path.join(home, ".config/opencode/skills")),
+        .None => Option.None,
+    }
+}
+
+pub fn install(dir_flag: Option<str>) -> InstallResult needs { std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
+    let root: str = match dir_flag {
+        .Some(raw) => {
+            let trimmed: str = raw.trim()
+            if trimmed.len() == 0u64 {
+                fail uilab.error.usage("--dir needs a non-empty directory")
+            }
+            let stripped: str = uilab.text.strip_trailing_slashes(trimmed)
+            if stripped.len() > 0u64 {
+                stripped
+            } else if trimmed == "/" {
+                "/"
+            } else {
+                fail uilab.error.usage("--dir needs a non-empty directory")
+            }
+        },
+        .None => match default_root() {
+            .Some(value) => value,
+            .None => fail uilab.error.runtime("HOME is not set; pass --dir to choose a skills directory."),
+        },
+    }
+    let skill_dir: str = std.path.join(root, "ui-lab")
+    let path: str = std.path.join(skill_dir, "SKILL.md")
+    try {
+        std.sys.Fs.make_dir_all(skill_dir)?
+        std.sys.write_text(path, STUB)?
+    } catch {
+        _ => fail uilab.error.io("Could not write skill file to ${path}"),
+    }
+    InstallResult { path }
+}
+
+test "catalog lists guides with core first" {
+    let guides: Vec<GuideInfo> = catalog()
+    assert guides.len() == 3u64
+    assert guides[0u64].name == "core"
+    assert guides[1u64].name == "authoring"
+    assert guides[2u64].name == "troubleshooting"
+}
+
+test "get returns guides and appends the full reference" {
+    let short: str = get("core", false) ?? ""
+    let full: str = get("core", true) ?? ""
+    assert short.contains("uilab publish")
+    assert full.len() > short.len()
+    assert full.contains("Full command reference")
+    assert (get("missing", false) ?? "").len() == 0u64
+    assert (get("authoring", false) ?? "").contains("default-export")
+    assert (get("troubleshooting", false) ?? "").contains("Agent key required")
+}
+
+test "install writes the discovery stub under the skills root" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let result: InstallResult = install(Option.None)?
+        assert result.path == "/home/tester/.config/opencode/skills/ui-lab/SKILL.md"
+        let content: str = std.sys.Fs.read_text(result.path)?
+        assert content.contains("name: ui-lab")
+        assert content.contains("uilab skills get core")
+    }
+}
+
+test "install honors an explicit directory" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let result: InstallResult = install(Option.Some("/tmp/skills/"))?
+        assert result.path == "/tmp/skills/ui-lab/SKILL.md"
+        assert std.sys.Fs.exists(result.path)? == true
+    }
+}
