@@ -107,8 +107,12 @@ export function NewPreviewDialog({ onClose }: NewPreviewDialogProps) {
           const bundle = await resolveRegistryItems(starter.shadcn);
           files = bundle.files;
           dependencies = { ...bundle.dependencies, ...(dependencies ?? {}) };
-        } catch {
-          files = undefined;
+        } catch (cause) {
+          throw new Error(
+            cause instanceof Error
+              ? `Could not load shadcn/ui starter components: ${cause.message}`
+              : "Could not load shadcn/ui starter components.",
+          );
         }
       }
       const preview = await createPreview({

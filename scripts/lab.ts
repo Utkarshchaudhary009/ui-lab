@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { pinnedRegistryFetch } from "../server/registry-fetch";
 import {
   collectPreviewImports,
   extractSourceMeta,
@@ -282,11 +283,9 @@ async function resolvePublishExtras(
   const css = cssPath
     ? normalizeCss(await readSourceFile(cssPath))
     : sourceMeta.css;
-  let shadcnTheme = flags.has("shadcn-theme")
+  let shadcnTheme: boolean | undefined = flags.has("shadcn-theme")
     ? true
-    : sourceMeta.shadcnTheme
-      ? true
-      : undefined;
+    : sourceMeta.shadcnTheme;
 
   const autoShadcn = collectPreviewImports(source, files)
     .missingFiles.map((spec) => registryTargetFromAlias(spec))
@@ -301,10 +300,13 @@ async function resolvePublishExtras(
   if (targets.length > 0) {
     const bundle = await resolveRegistryItems(targets, {
       existingFiles: files,
+      fetchImpl: pinnedRegistryFetch as typeof fetch,
     });
     files = { ...bundle.files, ...(files ?? {}) };
     dependencies = { ...bundle.dependencies, ...(dependencies ?? {}) };
-    shadcnTheme = shadcnTheme ?? bundle.shadcnTheme;
+    if (shadcnTheme === undefined) {
+      shadcnTheme = bundle.shadcnTheme;
+    }
   }
   return { dependencies, files, css, shadcnTheme };
 }

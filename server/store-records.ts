@@ -124,7 +124,9 @@ export function prepareCreate(input: CreateInput): PreparedCreate {
   const dependencies =
     input.dependencies !== undefined
       ? normalizeDependencies(input.dependencies)
-      : parsed?.dependencies;
+      : parsed?.dependencies
+        ? normalizeDependencies(parsed.dependencies)
+        : undefined;
   const files = normalizeFiles(input.files);
   const css = input.css !== undefined ? normalizeCss(input.css) : parsed?.css;
   const shadcnTheme =
@@ -236,7 +238,11 @@ export function updateRecordFor(
   const dependencies =
     input.dependencies !== undefined
       ? normalizeDependencies(input.dependencies)
-      : (existing.dependencies ?? parsed?.dependencies);
+      : hasSource
+        ? parsed?.dependencies
+          ? normalizeDependencies(parsed.dependencies)
+          : undefined
+        : existing.dependencies;
   const files =
     input.files !== undefined ? normalizeFiles(input.files) : existing.files;
   const css =

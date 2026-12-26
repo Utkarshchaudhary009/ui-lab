@@ -46,6 +46,10 @@ describe("sandbox builder", () => {
       "framer-motion",
     ]);
     expect(plan.importMap["framer-motion"]).toContain("framer-motion@12.0.0");
+    expect(plan.importMap["class-variance-authority"]).toContain(
+      "https://esm.sh/class-variance-authority",
+    );
+    expect(plan.importMap.cn).toContain("https://esm.sh/cn");
     expect(plan.compiledFiles["preview.tsx"]).toBeDefined();
     expect(plan.compiledFiles["components/ui/button.tsx"]).toBeDefined();
   });
@@ -62,7 +66,8 @@ describe("sandbox builder", () => {
     });
     expect(html).toContain('<html lang="en" class="dark">');
     expect(html).toContain('<script type="importmap">');
-    expect(html).not.toContain('{"</script>"}');
+    expect(html).toContain("\\u003c/script>");
+    expect(html).not.toContain("</script><script>");
     expect(html).not.toContain("</style><script>alert(1)");
   });
 });

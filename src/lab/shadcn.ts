@@ -6,6 +6,7 @@ import {
   type PreviewFiles,
   packageNameFromSpecifier,
   parsePackageSpec,
+  resolveVirtualModulePath,
   scanImports,
   validateRegistryUrl,
 } from "./libraries.js";
@@ -264,7 +265,7 @@ export async function resolveRegistryItems(
   const maxItems = options.maxItems ?? MAX_REGISTRY_ITEMS;
   const assertPublicUrl = options.assertPublicUrl;
   const files: PreviewFiles = { ...(options.existingFiles ?? {}) };
-  const dependencies: PreviewDependencies = {};
+  const dependencies = new Map<string, string>();
   const visitedUrls = new Set<string>();
   const resolvedNames: string[] = [];
   const queue = targets.map((target) => target.trim()).filter(Boolean);
@@ -304,9 +305,11 @@ export async function resolveRegistryItems(
     for (const rawDep of item.dependencies ?? []) {
       try {
         const parsed = parsePackageSpec(rawDep);
-        if (!BUILTIN_IMPORTS.has(parsed.name)) {
-          dependencies[parsed.name] =
-            dependencies[parsed.name] ?? parsed.version;
+        if (
+          !BUILTIN_IMPORTS.has(parsed.name) &&
+          !dependencies.has(parsed.name)
+        ) {
+          dependencies.set(parsed.name, parsed.version);
         }
       } catch {}
     }
@@ -332,26 +335,22 @@ export async function resolveRegistryItems(
         }
         const nestedTarget = registryTargetFromAlias(specifier);
         if (nestedTarget) {
-          const expectedFile =
-            nestedTarget === "utils"
-              ? "lib/utils.ts"
-              : `components/ui/${nestedTarget}.tsx`;
-          if (!Object.hasOwn(files, expectedFile)) {
+          if (!resolveVirtualModulePath(virtualPath, specifier, files)) {
             queue.push(nestedTarget);
           }
           continue;
         }
         const pkg = packageNameFromSpecifier(specifier);
-        if (pkg && !BUILTIN_IMPORTS.has(pkg)) {
-          dependencies[pkg] = dependencies[pkg] ?? "latest";
+        if (pkg && !BUILTIN_IMPORTS.has(pkg) && !dependencies.has(pkg)) {
+          dependencies.set(pkg, "latest");
         }
       }
     }
   }
 
   const sortedDeps: PreviewDependencies = {};
-  for (const key of Object.keys(dependencies).sort()) {
-    const value = dependencies[key];
+  for (const key of [...dependencies.keys()].sort()) {
+    const value = dependencies.get(key);
     if (value !== undefined) {
       sortedDeps[key] = value;
     }

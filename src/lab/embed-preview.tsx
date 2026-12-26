@@ -96,24 +96,45 @@ function SandboxFrame({
         return;
       }
 
-      const { buildSandboxHtml } = await import("./sandbox");
-      if (cancelled) {
-        return;
+      try {
+        const { buildSandboxHtml } = await import("./sandbox");
+        if (cancelled) {
+          return;
+        }
+        const html = buildSandboxHtml({
+          id,
+          source: preview.source,
+          dependencies,
+          files,
+          css: preview.css,
+          shadcnTheme,
+          dark: darkRef.current,
+        });
+        setSrcDoc(html);
+      } catch (cause) {
+        if (!cancelled) {
+          setSandboxError({
+            name: "Sandbox error",
+            message:
+              cause instanceof Error
+                ? cause.message
+                : "Could not initialize preview sandbox.",
+          });
+        }
       }
-
-      const html = buildSandboxHtml({
-        id,
-        source: preview.source,
-        dependencies,
-        files,
-        css: preview.css,
-        shadcnTheme,
-        dark: darkRef.current,
-      });
-      setSrcDoc(html);
     }
 
-    void prepare();
+    prepare().catch((cause: unknown) => {
+      if (!cancelled) {
+        setSandboxError({
+          name: "Sandbox error",
+          message:
+            cause instanceof Error
+              ? cause.message
+              : "Could not initialize preview sandbox.",
+        });
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -121,6 +142,9 @@ function SandboxFrame({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) {
+        return;
+      }
       const data = event.data as SandboxMessage | undefined;
       if (
         !data ||

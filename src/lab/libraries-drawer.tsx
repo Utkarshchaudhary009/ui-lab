@@ -90,13 +90,46 @@ export function LibrariesDrawer({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    const focusTimer = window.setTimeout(() => {
+      drawerRef.current
+        ?.querySelector<HTMLElement>(
+          "button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]",
+        )
+        ?.focus();
+    }, 0);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         onClose();
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const container = drawerRef.current;
+      if (!container) {
+        return;
+      }
+      const focusable = [
+        ...container.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]",
+        ),
+      ];
+      if (focusable.length === 0) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener("keydown", onKeyDown);
       if (previouslyFocused?.isConnected) {
         previouslyFocused.focus();
@@ -121,8 +154,12 @@ export function LibrariesDrawer({
 
   useEffect(() => {
     const query = pkgInput.trim();
-    if (tab !== "packages" || query.length < 2 || query.includes("@")) {
+    const hasVersionPin = query.startsWith("@")
+      ? query.indexOf("@", 1) > 0
+      : query.includes("@");
+    if (tab !== "packages" || query.length < 2 || hasVersionPin) {
       setNpmResults([]);
+      setSearchingNpm(false);
       return;
     }
     const controller = new AbortController();
@@ -170,7 +207,7 @@ export function LibrariesDrawer({
     );
   }, [catalog, shadcnQuery]);
 
-  const agentCommand = `bun run lab publish previews/${preview.id}.tsx`;
+  const agentCommand = `bun run lab publish previews/${preview.id}.tsx --id ${preview.id}`;
 
   async function savePatch(
     patch: Parameters<typeof updatePreview>[1],
@@ -702,11 +739,11 @@ export function LibrariesDrawer({
                   disabled={!canManage || busy !== null}
                   onClick={() =>
                     void savePatch(
-                      { shadcnTheme: !preview.shadcnTheme },
+                      { shadcnTheme: !themeActive },
                       "theme",
-                      !preview.shadcnTheme
+                      !themeActive
                         ? "Enabled shadcn/ui theme tokens."
-                        : "Disabled explicit shadcn/ui theme tokens.",
+                        : "Disabled shadcn/ui theme tokens.",
                     )
                   }
                   className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 ${
@@ -842,6 +879,7 @@ export function LibrariesDrawer({
                         {activeFile}
                       </p>
                       <textarea
+                        aria-label={`Edit ${activeFile}`}
                         value={fileDraft}
                         readOnly={!canManage}
                         onChange={(event) => setFileDraft(event.target.value)}

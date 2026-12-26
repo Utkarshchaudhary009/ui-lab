@@ -43,14 +43,7 @@ function memoryStore(): PreviewStore {
             }
             return prepared.explicitId;
           })()
-        : records.has(baseIdForTitle(prepared.title))
-          ? (() => {
-              throw new LabError(
-                `Preview already exists: ${baseIdForTitle(prepared.title)}`,
-                409,
-              );
-            })()
-          : conflictId(records.keys(), baseIdForTitle(prepared.title));
+        : conflictId(records.keys(), baseIdForTitle(prepared.title));
       const record = finalizeCreate(prepared, id, new Date().toISOString());
       records.set(id, record);
       return record;
@@ -196,15 +189,15 @@ describe("handleLabApi", () => {
     });
     expect(record.ownerId).toBeUndefined();
 
-    expect(
-      await api(store, "POST", "/api/lab/previews", {
-        ...auth,
-        body: { title: "Hero Banner" },
-      }),
-    ).toEqual({
-      status: 409,
-      body: { error: "Preview already exists: hero-banner" },
+    const duplicate = await api(store, "POST", "/api/lab/previews", {
+      ...auth,
+      body: { title: "Hero Banner" },
     });
+    expect(duplicate.status).toBe(201);
+    expect((duplicate.body as { preview: { id: string } }).preview.id).toBe(
+      "hero-banner-2",
+    );
+    await api(store, "DELETE", "/api/lab/previews/hero-banner-2", auth);
 
     const listed = await api(store, "GET", "/api/lab/previews", auth);
     expect(listed.status).toBe(200);

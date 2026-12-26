@@ -484,12 +484,21 @@ export function openApiDocument(origin: string) {
             source: {
               type: "string",
               description:
-                "TSX source with a default-exported React component. May include export const meta = { title, description, tags, dependencies }.",
+                "TSX source with a default-exported React component. May include export const meta = { title, description, tags, dependencies, shadcn, shadcnTheme, css }.",
             },
             dependencies: {
-              type: "object",
-              additionalProperties: { type: "string" },
-              description: "Optional npm package versions map.",
+              oneOf: [
+                {
+                  type: "object",
+                  additionalProperties: { type: "string" },
+                },
+                { type: "array", items: { type: "string" } },
+                {
+                  type: "string",
+                  description: "Comma-separated package specs",
+                },
+              ],
+              description: "Optional npm package versions.",
             },
             files: {
               type: "object",
@@ -519,8 +528,14 @@ export function openApiDocument(origin: string) {
             },
             source: { type: "string" },
             dependencies: {
-              type: "object",
-              additionalProperties: { type: "string" },
+              oneOf: [
+                {
+                  type: "object",
+                  additionalProperties: { type: "string" },
+                },
+                { type: "array", items: { type: "string" } },
+                { type: "string" },
+              ],
             },
             files: {
               type: "object",

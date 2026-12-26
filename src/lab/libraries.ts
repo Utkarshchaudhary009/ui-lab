@@ -556,42 +556,99 @@ function parseIpv4Octets(host: string): number[] | null {
   return parts.every((n) => n >= 0 && n <= 255) ? parts : null;
 }
 
+function isBlockedIpv4Octets(octets: number[]): boolean {
+  const a = octets[0] ?? 0;
+  const b = octets[1] ?? 0;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  );
+}
+
+function expandIpv6Groups(addr: string): number[] | null {
+  const parts = addr.split("::");
+  if (parts.length > 2) {
+    return null;
+  }
+  const parseSide = (side: string): number[] | null => {
+    if (!side) {
+      return [];
+    }
+    const groups: number[] = [];
+    for (const token of side.split(":")) {
+      const octets = parseIpv4Octets(token);
+      if (octets) {
+        groups.push(((octets[0] ?? 0) << 8) | (octets[1] ?? 0));
+        groups.push(((octets[2] ?? 0) << 8) | (octets[3] ?? 0));
+        continue;
+      }
+      if (!/^[0-9a-f]{1,4}$/.test(token)) {
+        return null;
+      }
+      groups.push(Number.parseInt(token, 16));
+    }
+    return groups;
+  };
+  const left = parseSide(parts[0] ?? "");
+  const right = parts.length === 2 ? parseSide(parts[1] ?? "") : [];
+  if (!left || !right) {
+    return null;
+  }
+  if (parts.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) {
+    return null;
+  }
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
 export function isBlockedIp(rawAddress: string): boolean {
   const addr = rawAddress.toLowerCase().replace(/^\[|\]$/g, "");
   if (!addr) {
     return true;
   }
-  const mappedIpv4 = addr.match(
-    /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/,
-  );
-  const candidate = mappedIpv4?.[1] ?? addr;
-  const octets = parseIpv4Octets(candidate);
+  const octets = parseIpv4Octets(addr);
   if (octets) {
-    const a = octets[0] ?? 0;
-    const b = octets[1] ?? 0;
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    );
+    return isBlockedIpv4Octets(octets);
   }
   if (addr.includes(":")) {
-    return (
-      addr === "::1" ||
-      addr === "::" ||
-      addr.startsWith("fc") ||
-      addr.startsWith("fd") ||
-      addr.startsWith("fe8") ||
-      addr.startsWith("fe9") ||
-      addr.startsWith("fea") ||
-      addr.startsWith("feb") ||
-      addr.startsWith("ff")
-    );
+    const groups = expandIpv6Groups(addr);
+    if (!groups) {
+      return true;
+    }
+    const allZeroPrefix = groups.slice(0, 5).every((g) => g === 0);
+    const g5 = groups[5] ?? 0;
+    const g6 = groups[6] ?? 0;
+    const g7 = groups[7] ?? 0;
+    if (allZeroPrefix && (g5 === 0xffff || g5 === 0)) {
+      if (g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
+        return true;
+      }
+      if (g5 === 0xffff || g6 !== 0 || g7 > 1) {
+        return isBlockedIpv4Octets([
+          (g6 >> 8) & 0xff,
+          g6 & 0xff,
+          (g7 >> 8) & 0xff,
+          g7 & 0xff,
+        ]);
+      }
+    }
+    const first = groups[0] ?? 0;
+    if (
+      (first & 0xfe00) === 0xfc00 ||
+      (first & 0xffc0) === 0xfe80 ||
+      (first & 0xff00) === 0xff00
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -704,17 +761,9 @@ function stripCommentsOutsideStrings(source: string): string {
 export function scanImports(source: string): string[] {
   const found = new Set<string>();
   const stripped = stripCommentsOutsideStrings(source);
-  for (const match of stripped.matchAll(
-    /\bimport\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g,
-  )) {
-    const specifier = match[1]?.trim();
-    if (specifier) {
-      found.add(specifier);
-    }
-  }
-  for (const match of stripped.matchAll(
-    /\bexport\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+[A-Za-z_$][\w$]*)?)\s+from\s+["']([^"']+)["']/g,
-  )) {
+  const statementPattern =
+    /(?:^|[;\n])[ \t]*(?:import|export)[ \t]+(?!type\b)(?:[^;\n"'`]*?[ \t]+from[ \t]+)?["']([^"']+)["']/g;
+  for (const match of stripped.matchAll(statementPattern)) {
     const specifier = match[1]?.trim();
     if (specifier) {
       found.add(specifier);
@@ -944,10 +993,10 @@ export function extractSourceDependencies(
   }
   const deps: Record<string, string> = {};
   for (const match of rawObject.matchAll(
-    /["']([^"']+)["']\s*:\s*["']([^"']+)["']/g,
+    /(?:["']([^"']+)["']|([A-Za-z0-9._-]+))\s*:\s*["']([^"']+)["']/g,
   )) {
-    const name = match[1]?.trim();
-    const version = match[2]?.trim();
+    const name = (match[1] ?? match[2] ?? "").trim();
+    const version = (match[3] ?? "").trim();
     if (
       name &&
       version &&
@@ -958,7 +1007,7 @@ export function extractSourceDependencies(
       deps[name] = version;
     }
   }
-  return Object.keys(deps).length > 0 ? deps : undefined;
+  return Object.keys(deps).length > 0 ? normalizeDependencies(deps) : undefined;
 }
 
 export function extractSourceShadcn(source: string): string[] | undefined {
@@ -1116,8 +1165,11 @@ export function shouldUseShadcnTheme(record: {
   files?: PreviewFiles;
   shadcnTheme?: boolean;
 }): boolean {
-  if (record.shadcnTheme) {
+  if (record.shadcnTheme === true) {
     return true;
+  }
+  if (record.shadcnTheme === false) {
+    return false;
   }
   const analysis = collectPreviewImports(record.source, record.files);
   if (
@@ -1254,7 +1306,7 @@ export default function Preview() {
       <Card className="w-full max-w-sm">
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
-            <CardTitle>${title}</CardTitle>
+            <CardTitle>{${JSON.stringify(title)}}</CardTitle>
             <Badge variant="secondary">shadcn/ui</Badge>
           </div>
           <CardDescription>

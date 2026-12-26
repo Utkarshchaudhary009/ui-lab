@@ -151,9 +151,10 @@ export function compileSandboxPlan(input: SandboxInput): CompiledSandboxPlan {
   try {
     compiledFiles["preview.tsx"] = transpileModule("preview.tsx", input.source);
     for (const [filePath, content] of Object.entries(files)) {
-      if (filePath.endsWith(".css")) {
+      const lower = filePath.toLowerCase();
+      if (lower.endsWith(".css")) {
         cssBlocks.push(content);
-      } else if (filePath.endsWith(".json")) {
+      } else if (lower.endsWith(".json")) {
         jsonFiles[filePath] = content;
       } else {
         compiledFiles[filePath] = transpileModule(filePath, content);
@@ -293,8 +294,18 @@ export function buildSandboxHtml(input: SandboxInput): string {
               : "Starting preview…",
           });
 
-          const [ReactMod, ReactDomClientMod, LucideMod] = await Promise.all([
+          const [
+            ReactMod,
+            ReactJsxRuntimeMod,
+            ReactJsxDevRuntimeMod,
+            ReactDomMod,
+            ReactDomClientMod,
+            LucideMod,
+          ] = await Promise.all([
             import("react"),
+            import("react/jsx-runtime"),
+            import("react/jsx-dev-runtime"),
+            import("react-dom"),
             import("react-dom/client"),
             import("lucide-react"),
           ]);
@@ -318,7 +329,9 @@ export function buildSandboxHtml(input: SandboxInput): string {
 
           const builtins = new Map([
             ["react", React],
-            ["react-dom", ReactDomClientMod],
+            ["react/jsx-runtime", ReactJsxRuntimeMod],
+            ["react/jsx-dev-runtime", ReactJsxDevRuntimeMod],
+            ["react-dom", ReactDomMod],
             ["react-dom/client", ReactDomClientMod],
             ["lucide-react", LucideMod],
           ]);

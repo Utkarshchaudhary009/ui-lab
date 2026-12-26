@@ -1,4 +1,3 @@
-import { lookup } from "node:dns/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -6,8 +5,6 @@ import { z } from "zod";
 import {
   collectPreviewImports,
   extractSourceMeta,
-  isBlockedIp,
-  LabError,
   normalizeDependencies,
   normalizeFiles,
   type PreviewDependencies,
@@ -25,25 +22,7 @@ import type {
   AuthUser,
 } from "./auth.js";
 import type { PreviewStore } from "./github-store.js";
-
-async function assertPublicRegistryUrl(rawUrl: string): Promise<void> {
-  const parsed = new URL(rawUrl);
-  const addresses = await lookup(parsed.hostname, { all: true });
-  if (addresses.length === 0) {
-    throw new LabError(
-      `Could not resolve registry host: ${parsed.hostname}`,
-      400,
-    );
-  }
-  for (const entry of addresses) {
-    if (isBlockedIp(entry.address)) {
-      throw new LabError(
-        `Registry host resolves to a blocked IP: ${parsed.hostname}`,
-        400,
-      );
-    }
-  }
-}
+import { pinnedRegistryFetch } from "./registry-fetch.js";
 
 function collectShadcnTargets(
   source: string | undefined,
@@ -286,10 +265,31 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
     async (args) => {
       try {
         const id = args.id?.trim();
-        let mergedDeps: PreviewDependencies | undefined = normalizeDependencies(
-          args.dependencies,
-        );
-        let mergedFiles: PreviewFiles | undefined = normalizeFiles(args.files);
+        let existingFiles: PreviewFiles | undefined;
+        let existingDeps: PreviewDependencies | undefined;
+        if (id) {
+          const existingRes = await callApi(
+            "GET",
+            `/api/lab/previews/${encodeURIComponent(id)}`,
+          );
+          if (existingRes.status === 200) {
+            const existing = (
+              existingRes.body as {
+                preview: {
+                  files?: PreviewFiles;
+                  dependencies?: PreviewDependencies;
+                };
+              }
+            ).preview;
+            existingFiles = existing.files;
+            existingDeps = existing.dependencies;
+          }
+        }
+        const inputDeps = normalizeDependencies(args.dependencies);
+        const inputFiles = normalizeFiles(args.files);
+        let mergedDeps: PreviewDependencies | undefined =
+          inputDeps ?? existingDeps;
+        let mergedFiles: PreviewFiles | undefined = inputFiles ?? existingFiles;
         let shadcnTheme = args.shadcnTheme;
         const cleanTargets = collectShadcnTargets(
           args.source,
@@ -299,7 +299,7 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
         if (cleanTargets.length > 0) {
           const bundle = await resolveRegistryItems(cleanTargets, {
             existingFiles: mergedFiles,
-            assertPublicUrl: assertPublicRegistryUrl,
+            fetchImpl: pinnedRegistryFetch as typeof fetch,
           });
           mergedFiles = { ...bundle.files, ...(mergedFiles ?? {}) };
           mergedDeps = { ...bundle.dependencies, ...(mergedDeps ?? {}) };
@@ -413,16 +413,21 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
           if (cleanTargets.length > 0) {
             const bundle = await resolveRegistryItems(cleanTargets, {
               existingFiles: combinedFiles,
-              assertPublicUrl: assertPublicRegistryUrl,
+              fetchImpl: pinnedRegistryFetch as typeof fetch,
             });
             payload = {
               ...payload,
-              files: { ...bundle.files, ...(nextFilesInput ?? {}) },
-              dependencies: {
-                ...bundle.dependencies,
-                ...(existing.dependencies ?? {}),
-                ...(nextDepsInput ?? {}),
-              },
+              files:
+                rest.files !== undefined
+                  ? { ...bundle.files, ...(nextFilesInput ?? {}) }
+                  : { ...combinedFiles, ...bundle.files },
+              dependencies:
+                rest.dependencies !== undefined
+                  ? { ...bundle.dependencies, ...(nextDepsInput ?? {}) }
+                  : {
+                      ...bundle.dependencies,
+                      ...(existing.dependencies ?? {}),
+                    },
               shadcnTheme: rest.shadcnTheme ?? true,
             };
           }

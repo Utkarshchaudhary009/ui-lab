@@ -215,12 +215,33 @@ describe("import scanning and runtime detection", () => {
     );
   });
 
-  test("blocks private, loopback, mapped IPv4, CGNAT, and IPv6 ULA addresses", () => {
+  test("blocks private, loopback, mapped IPv4, hex mapped IPv4, CGNAT, and IPv6 ULA addresses", () => {
     expect(isBlockedIp("127.0.0.1")).toBe(true);
     expect(isBlockedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isBlockedIp("::ffff:7f00:1")).toBe(true);
+    expect(isBlockedIp("::127.0.0.1")).toBe(true);
     expect(isBlockedIp("100.64.0.1")).toBe(true);
     expect(isBlockedIp("fd12:3456::1")).toBe(true);
     expect(isBlockedIp("10.2.3.4")).toBe(true);
     expect(isBlockedIp("93.184.216.34")).toBe(false);
+  });
+
+  test("parses unquoted keys in meta.dependencies and ignores imports inside strings", () => {
+    const source = `
+      export const meta = {
+        title: "Unquoted deps",
+        dependencies: {
+          recharts: "^2.15.0",
+          "framer-motion": "12",
+        },
+      };
+      const example = 'import { Fake } from "fake-pkg"';
+      export default () => <pre>{example}</pre>;
+    `;
+    expect(extractSourceDependencies(source)).toEqual({
+      "framer-motion": "12",
+      recharts: "^2.15.0",
+    });
+    expect(scanImports(source)).toEqual([]);
   });
 });

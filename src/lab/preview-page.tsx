@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   deletePreview,
@@ -56,6 +56,7 @@ export function PreviewPage({ id }: { id: string }) {
   const [darkPreview, setDarkPreview] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const closeLibraries = useCallback(() => setLibrariesOpen(false), []);
   const authKey = auth.isLoaded ? (auth.userId ?? "anon") : "loading";
 
   useEffect(() => {
@@ -323,7 +324,7 @@ export function PreviewPage({ id }: { id: string }) {
             key={iframeKey}
             ref={iframeRef}
             title={`Preview: ${preview.title}`}
-            src={embedPath(preview.id)}
+            src={previewSrc}
             onLoad={() => {
               setLoaded(true);
               if (darkPreview) {
@@ -341,7 +342,7 @@ export function PreviewPage({ id }: { id: string }) {
         <LibrariesDrawer
           preview={preview}
           canManage={canManage}
-          onClose={() => setLibrariesOpen(false)}
+          onClose={closeLibraries}
           onUpdated={(next) => {
             setPreview(next);
             setLoaded(false);
