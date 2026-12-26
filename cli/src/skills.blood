@@ -29,7 +29,7 @@ Fast workbench for drafting UI components and seeing them instantly. A preview i
 
 ## Start here
 
-This file is a discovery stub, not the usage guide. Before running any `uilab` command, load the guide that matches the installed binary:
+This file is a discovery stub, not the usage guide. Before running any `uilab` command other than `skills list/get/install`, load the guide that matches the installed binary:
 
 ```bash
 uilab skills get core             # start here: workflows, commands, verification, troubleshooting
@@ -49,12 +49,12 @@ uilab login uilab_...             # create an agent key in the gallery: Sign in 
 uilab list --mine                 # verify the key works
 ```
 
-Install the discovery stub for your agent with `uilab skills install` (defaults to `~/.config/opencode/skills/ui-lab/SKILL.md`; pass `--dir <skills-root>` for other agents or project-local skills).
+Install the discovery stub for your agent with `uilab skills install` (defaults to `~/.config/opencode/skills/ui-lab/SKILL.md`, or `$XDG_CONFIG_HOME/opencode/skills/ui-lab/SKILL.md` when `XDG_CONFIG_HOME` is absolute; pass `--dir <skills-root>` for other agents or project-local skills). The installed stub is a static snapshot: re-run `uilab skills install` after `uilab upgrade` to refresh it.
 
 ## Why uilab
 
 - Single static binary, works from any directory, defaults to the hosted lab.
-- Agent-friendly: non-interactive, deterministic exit codes, `--json` on every command, errors on stderr.
+- Agent-friendly: non-interactive, deterministic exit codes, `--json` on the data commands that return JSON (`help` and `version` print plain text), errors on stderr.
 - Previews render in isolated same-origin iframes; Tailwind v4 utilities work with no build step.
 - Agent keys are per-user and revocable immediately from the gallery.
 "#;
@@ -380,7 +380,7 @@ Find the exact error text in the table, apply the fix, then verify with `uilab l
 | `Preview not found: <id>` (exit 1) | Wrong id, or preview was deleted | Find the id with `uilab list --search <text> --json` (add `--mine` for your previews). `publish --id <missing-id>` creates it; `get`, `rename`, `rm`, and `open` require an existing id. |
 | Login prints `Logged in to ...` but commands fail as unauthenticated | `UI_LAB_TOKEN` or `--token` overrides the saved config | Unset or override the environment variable/flag, or log in to the lab named by `UI_LAB_URL`. |
 | `Could not parse config file.` (exit 1) | Corrupt `~/.config/ui-lab/uilab.config.json` | Run `uilab logout` to remove it, or repair the JSON, then `uilab login <token>` again. |
-| `HOME is not set; cannot locate the config file.` or `HOME is not set; pass --dir to choose a skills directory.` | No `HOME` in the environment | Set `HOME`, or for skills install pass `--dir <dir>`. For ephemeral runs use `UI_LAB_TOKEN`/`--token` instead of `login`. |
+| `HOME is not set; cannot locate the config file.` or `HOME is not set; pass --dir to choose a skills directory.` | `XDG_CONFIG_HOME` is set and absolute, so config and the default skills root use it instead of `HOME` | Set `HOME`, or for skills install pass `--dir <dir>`. When `XDG_CONFIG_HOME` is absolute, it overrides `HOME`. For ephemeral runs use `UI_LAB_TOKEN`/`--token` instead of `login`. |
 
 ## Usage and input errors (exit 2)
 
@@ -488,11 +488,15 @@ pub fn default_root() -> Option<str> needs { std.sys.Env } {
 pub fn install(dir_flag: Option<str>) -> InstallResult needs { std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
     let root: str = match dir_flag {
         .Some(raw) => {
-            let value: str = uilab.text.strip_trailing_slashes(raw)
-            if value.len() == 0u64 {
+            if raw.trim().len() == 0u64 {
                 fail uilab.error.usage("--dir needs a non-empty directory")
             }
-            value
+            let stripped: str = uilab.text.strip_trailing_slashes(raw)
+            if stripped.len() > 0u64 {
+                stripped
+            } else {
+                "/"
+            }
         },
         .None => match default_root() {
             .Some(value) => value,

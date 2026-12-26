@@ -58,8 +58,9 @@ uilab skills install              # write the discovery SKILL.md for agents
 ```
 
 `uilab skills install` writes `~/.config/opencode/skills/ui-lab/SKILL.md`; pass `--dir <skills-root>`
-to target another agent's skills directory or a project's `.opencode/skills`. The repository keeps a
-copy at `.opencode/skills/ui-lab/SKILL.md`.
+to target another agent's skills directory or a project's `.opencode/skills`. When `XDG_CONFIG_HOME` is
+absolute, the stub is written under `$XDG_CONFIG_HOME/opencode/skills/ui-lab/SKILL.md` instead. The
+repository keeps a copy at `.opencode/skills/ui-lab/SKILL.md`.
 
 ## Create a preview
 

@@ -9,7 +9,7 @@ Fast workbench for drafting UI components and seeing them instantly. A preview i
 
 ## Start here
 
-This file is a discovery stub, not the usage guide. Before running any `uilab` command, load the guide that matches the installed binary:
+This file is a discovery stub, not the usage guide. Before running any `uilab` command other than `skills list/get/install`, load the guide that matches the installed binary:
 
 ```bash
 uilab skills get core             # start here: workflows, commands, verification, troubleshooting
@@ -29,11 +29,11 @@ uilab login uilab_...             # create an agent key in the gallery: Sign in 
 uilab list --mine                 # verify the key works
 ```
 
-Install the discovery stub for your agent with `uilab skills install` (defaults to `~/.config/opencode/skills/ui-lab/SKILL.md`; pass `--dir <skills-root>` for other agents or project-local skills).
+Install the discovery stub for your agent with `uilab skills install` (defaults to `~/.config/opencode/skills/ui-lab/SKILL.md`, or `$XDG_CONFIG_HOME/opencode/skills/ui-lab/SKILL.md` when `XDG_CONFIG_HOME` is absolute; pass `--dir <skills-root>` for other agents or project-local skills). The installed stub is a static snapshot: re-run `uilab skills install` after `uilab upgrade` to refresh it.
 
 ## Why uilab
 
 - Single static binary, works from any directory, defaults to the hosted lab.
-- Agent-friendly: non-interactive, deterministic exit codes, `--json` on every command, errors on stderr.
+- Agent-friendly: non-interactive, deterministic exit codes, `--json` on the data commands that return JSON (`help` and `version` print plain text), errors on stderr.
 - Previews render in isolated same-origin iframes; Tailwind v4 utilities work with no build step.
 - Agent keys are per-user and revocable immediately from the gallery.

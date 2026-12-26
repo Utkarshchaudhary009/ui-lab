@@ -509,6 +509,9 @@ priv fn command_skills(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.
             }
         },
         "install" => {
+            if rest.len() != 1u64 {
+                fail uilab.error.usage("Usage: uilab skills install [--dir <dir>] [--json]")
+            }
             let result: uilab.skills.InstallResult = uilab.skills.install(parsed.dir)?
             if parsed.json {
                 out("${pretty_json(result)}\n")?

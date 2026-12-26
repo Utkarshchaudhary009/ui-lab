@@ -35,7 +35,8 @@ A preview is one TSX source with a default-exported React component and optional
 - Repo `bun run lab` (remote when `UI_LAB_URL` or `--url` is set): same CRUD commands; local by
   default against `previews/<id>.tsx`, and `new` scaffolds a starter file.
 - Add `--json` for machine output (`list`, `get`, `publish`, `new`, `rename`, `rm`, `login`, `logout`,
-  `open`, `upgrade`). Previews cannot import arbitrary packages at runtime.
+  `open`, `upgrade`, `skills list`, `skills get`, `skills install`). Previews cannot import arbitrary
+  packages at runtime.
 
 ## Architecture
 
