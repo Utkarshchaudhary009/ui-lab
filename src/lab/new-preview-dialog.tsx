@@ -1,6 +1,13 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { createPreview } from "./api";
+import {
+  type PreviewStack,
+  STACK_PRESETS,
+  slugify,
+  templateForStack,
+} from "./core";
 import { PlusIcon, XIcon } from "./icons";
+import { resolveRegistryItems } from "./shadcn";
 
 type NewPreviewDialogProps = {
   onClose: () => void;
@@ -9,6 +16,7 @@ type NewPreviewDialogProps = {
 export function NewPreviewDialog({ onClose }: NewPreviewDialogProps) {
   const [title, setTitle] = useState("");
   const [tags, setTags] = useState("");
+  const [stack, setStack] = useState<PreviewStack>("blank");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -74,7 +82,47 @@ export function NewPreviewDialog({ onClose }: NewPreviewDialogProps) {
     setSubmitting(true);
     setError(null);
     try {
-      const preview = await createPreview({ title, tags });
+      const cleanTitle = title.trim();
+      const tagList = tags
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const id = slugify(cleanTitle);
+      if (stack === "blank") {
+        const preview = await createPreview({ title: cleanTitle, tags });
+        window.location.assign(preview.url);
+        return;
+      }
+      const starter = templateForStack(
+        id,
+        cleanTitle,
+        tagList,
+        undefined,
+        stack,
+      );
+      let files: Record<string, string> | undefined;
+      let dependencies = starter.dependencies;
+      if (starter.shadcn && starter.shadcn.length > 0) {
+        try {
+          const bundle = await resolveRegistryItems(starter.shadcn);
+          files = bundle.files;
+          dependencies = { ...bundle.dependencies, ...(dependencies ?? {}) };
+        } catch (cause) {
+          throw new Error(
+            cause instanceof Error
+              ? `Could not load shadcn/ui starter components: ${cause.message}`
+              : "Could not load shadcn/ui starter components.",
+          );
+        }
+      }
+      const preview = await createPreview({
+        title: cleanTitle,
+        tags,
+        source: starter.source,
+        dependencies,
+        files,
+        shadcnTheme: starter.shadcnTheme,
+      });
       window.location.assign(preview.url);
     } catch (cause) {
       setError(
@@ -160,6 +208,36 @@ export function NewPreviewDialog({ onClose }: NewPreviewDialogProps) {
               Comma separated. Used for search.
             </p>
           </div>
+          <fieldset className="space-y-1.5">
+            <legend className="block text-sm font-medium text-slate-700">
+              Starter stack
+            </legend>
+            <div className="grid grid-cols-2 gap-2">
+              {STACK_PRESETS.map((preset) => {
+                const selected = stack === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setStack(preset.id)}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                      selected
+                        ? "border-indigo-400 bg-indigo-50/70 ring-1 ring-indigo-200"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <span className="block text-xs font-semibold text-slate-900">
+                      {preset.label}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-slate-500">
+                      {preset.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
           {error ? (
             <p
               role="alert"

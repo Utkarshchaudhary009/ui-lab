@@ -1,19 +1,55 @@
+import { LabError } from "./errors.js";
+import {
+  collectPreviewImports,
+  extractSourceCss,
+  extractSourceDependencies,
+  extractSourceShadcn,
+  extractSourceShadcnTheme,
+  hasExternalRuntime,
+  isBlockedIp,
+  normalizeCss,
+  normalizeDependencies,
+  normalizeFiles,
+  normalizeShadcnList,
+  normalizeShadcnTheme,
+  type PreviewDependencies,
+  type PreviewFiles,
+  type PreviewStack,
+  resolvedPackageMap,
+  STACK_PRESETS,
+  shouldUseShadcnTheme,
+  templateForStack,
+} from "./libraries.js";
 import { humanizeId, slugify } from "./text.js";
 
-export { humanizeId, slugify };
+export {
+  collectPreviewImports,
+  extractSourceCss,
+  extractSourceDependencies,
+  extractSourceShadcn,
+  extractSourceShadcnTheme,
+  hasExternalRuntime,
+  humanizeId,
+  isBlockedIp,
+  LabError,
+  normalizeCss,
+  normalizeDependencies,
+  normalizeFiles,
+  normalizeShadcnList,
+  normalizeShadcnTheme,
+  type PreviewDependencies,
+  type PreviewFiles,
+  type PreviewStack,
+  resolvedPackageMap,
+  STACK_PRESETS,
+  shouldUseShadcnTheme,
+  slugify,
+  templateForStack,
+};
 
 export const PREVIEW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const MAX_SOURCE_LENGTH = 200_000;
-
-export class LabError extends Error {
-  status: number;
-
-  constructor(message: string, status = 400) {
-    super(message);
-    this.name = "LabError";
-    this.status = status;
-  }
-}
+export const MAX_REQUEST_BODY_BYTES = 800_000;
 
 export type PreviewSummary = {
   id: string;
@@ -23,6 +59,10 @@ export type PreviewSummary = {
   file: string;
   updatedAt?: string;
   ownerId?: string;
+  dependencies?: PreviewDependencies;
+  libraryCount?: number;
+  fileCount?: number;
+  shadcnTheme?: boolean;
 };
 
 export type PreviewRecord = {
@@ -34,6 +74,10 @@ export type PreviewRecord = {
   createdAt: string;
   updatedAt: string;
   ownerId?: string;
+  dependencies?: PreviewDependencies;
+  files?: PreviewFiles;
+  css?: string;
+  shadcnTheme?: boolean;
 };
 
 export type PreviewMetadata = {
@@ -121,6 +165,10 @@ export type SourceMeta = {
   title?: string;
   description?: string;
   tags?: string[];
+  dependencies?: PreviewDependencies;
+  shadcn?: string[];
+  shadcnTheme?: boolean;
+  css?: string;
 };
 
 export function extractSourceMeta(source: string): SourceMeta {
@@ -135,6 +183,22 @@ export function extractSourceMeta(source: string): SourceMeta {
   }
   if (/tags\s*:\s*\[/.test(source)) {
     meta.tags = extractTags(source);
+  }
+  const dependencies = extractSourceDependencies(source);
+  if (dependencies) {
+    meta.dependencies = dependencies;
+  }
+  const shadcn = extractSourceShadcn(source);
+  if (shadcn) {
+    meta.shadcn = shadcn;
+  }
+  const shadcnTheme = extractSourceShadcnTheme(source);
+  if (shadcnTheme !== undefined) {
+    meta.shadcnTheme = shadcnTheme;
+  }
+  const css = extractSourceCss(source);
+  if (css) {
+    meta.css = css;
   }
   return meta;
 }
@@ -231,6 +295,20 @@ export function toSummary(record: PreviewRecord): PreviewSummary {
   }
   if (record.ownerId) {
     summary.ownerId = record.ownerId;
+  }
+  if (record.dependencies && Object.keys(record.dependencies).length > 0) {
+    summary.dependencies = record.dependencies;
+  }
+  const libraryCount = Object.keys(resolvedPackageMap(record)).length;
+  if (libraryCount > 0) {
+    summary.libraryCount = libraryCount;
+  }
+  const fileCount = record.files ? Object.keys(record.files).length : 0;
+  if (fileCount > 0) {
+    summary.fileCount = fileCount;
+  }
+  if (record.shadcnTheme) {
+    summary.shadcnTheme = true;
   }
   return summary;
 }

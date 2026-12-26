@@ -2,10 +2,16 @@ import {
   extractSourceMeta,
   humanizeId,
   LabError,
+  normalizeCss,
+  normalizeDependencies,
   normalizeDescription,
+  normalizeFiles,
+  normalizeShadcnTheme,
   normalizeSource,
   normalizeTags,
   normalizeTitle,
+  type PreviewDependencies,
+  type PreviewFiles,
   type PreviewRecord,
   type PreviewSummary,
   slugForTitle,
@@ -19,6 +25,10 @@ export type CreateInput = {
   description?: unknown;
   tags?: unknown;
   source?: unknown;
+  dependencies?: unknown;
+  files?: unknown;
+  css?: unknown;
+  shadcnTheme?: unknown;
   ownerId?: string;
 };
 
@@ -27,6 +37,10 @@ export type UpdateInput = {
   description?: unknown;
   tags?: unknown;
   source?: unknown;
+  dependencies?: unknown;
+  files?: unknown;
+  css?: unknown;
+  shadcnTheme?: unknown;
   ownerId?: string;
 };
 
@@ -45,6 +59,10 @@ export type PreparedCreate = {
   tags: string[];
   source?: string;
   sourceTitle?: string;
+  dependencies?: PreviewDependencies;
+  files?: PreviewFiles;
+  css?: string;
+  shadcnTheme?: boolean;
   ownerId?: string;
 };
 
@@ -103,6 +121,20 @@ export function prepareCreate(input: CreateInput): PreparedCreate {
       : parsed?.description;
   const tags =
     input.tags !== undefined ? normalizeTags(input.tags) : (parsed?.tags ?? []);
+  const dependencies =
+    input.dependencies !== undefined
+      ? normalizeDependencies(input.dependencies)
+      : parsed?.dependencies
+        ? normalizeDependencies(parsed.dependencies)
+        : undefined;
+  const files = normalizeFiles(input.files);
+  const css = input.css !== undefined ? normalizeCss(input.css) : parsed?.css;
+  const shadcnTheme =
+    input.shadcnTheme !== undefined
+      ? normalizeShadcnTheme(input.shadcnTheme)
+      : parsed?.shadcnTheme
+        ? true
+        : undefined;
   const prepared: PreparedCreate = {
     title,
     tags,
@@ -118,6 +150,18 @@ export function prepareCreate(input: CreateInput): PreparedCreate {
     if (parsed?.title !== undefined) {
       prepared.sourceTitle = parsed.title;
     }
+  }
+  if (dependencies) {
+    prepared.dependencies = dependencies;
+  }
+  if (files) {
+    prepared.files = files;
+  }
+  if (css) {
+    prepared.css = css;
+  }
+  if (shadcnTheme) {
+    prepared.shadcnTheme = true;
   }
   if (input.ownerId) {
     prepared.ownerId = input.ownerId;
@@ -149,6 +193,18 @@ export function finalizeCreate(
   if (prepared.description) {
     record.description = prepared.description;
   }
+  if (prepared.dependencies) {
+    record.dependencies = prepared.dependencies;
+  }
+  if (prepared.files) {
+    record.files = prepared.files;
+  }
+  if (prepared.css) {
+    record.css = prepared.css;
+  }
+  if (prepared.shadcnTheme) {
+    record.shadcnTheme = true;
+  }
   if (prepared.ownerId) {
     record.ownerId = prepared.ownerId;
   }
@@ -179,6 +235,26 @@ export function updateRecordFor(
       : parsed?.tags !== undefined
         ? normalizeTags(parsed.tags)
         : existing.tags;
+  const dependencies =
+    input.dependencies !== undefined
+      ? normalizeDependencies(input.dependencies)
+      : hasSource
+        ? parsed?.dependencies
+          ? normalizeDependencies(parsed.dependencies)
+          : undefined
+        : existing.dependencies;
+  const files =
+    input.files !== undefined ? normalizeFiles(input.files) : existing.files;
+  const css =
+    input.css !== undefined
+      ? normalizeCss(input.css)
+      : (parsed?.css ?? existing.css);
+  const shadcnTheme =
+    input.shadcnTheme !== undefined
+      ? normalizeShadcnTheme(input.shadcnTheme)
+      : parsed?.shadcnTheme !== undefined
+        ? normalizeShadcnTheme(parsed.shadcnTheme)
+        : existing.shadcnTheme;
   const sourceMetaTitle = parsed?.title ?? extractSourceMeta(nextSource).title;
   const record: PreviewRecord = {
     id: existing.id,
@@ -193,6 +269,18 @@ export function updateRecordFor(
   };
   if (description) {
     record.description = description;
+  }
+  if (dependencies) {
+    record.dependencies = dependencies;
+  }
+  if (files) {
+    record.files = files;
+  }
+  if (css) {
+    record.css = css;
+  }
+  if (shadcnTheme) {
+    record.shadcnTheme = true;
   }
   const ownerId = existing.ownerId ?? input.ownerId;
   if (ownerId) {

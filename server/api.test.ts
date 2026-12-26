@@ -3,12 +3,18 @@ import {
   LabError,
   type PreviewRecord,
   type PreviewSummary,
-  slugForTitle,
   toSummary,
 } from "../src/lab/core";
 import { handleLabApi } from "./api";
 import type { Authenticate, AuthUser } from "./auth";
 import type { PreviewStore } from "./github-store";
+import {
+  baseIdForTitle,
+  conflictId,
+  finalizeCreate,
+  prepareCreate,
+  updateRecordFor,
+} from "./store-records";
 
 function memoryStore(): PreviewStore {
   const records = new Map<string, PreviewRecord>();
@@ -26,32 +32,19 @@ function memoryStore(): PreviewStore {
       return record;
     },
     async create(input) {
-      const title = String(input.title ?? "Preview");
-      const id = typeof input.id === "string" ? input.id : slugForTitle(title);
-      if (records.has(id)) {
-        throw new LabError(`Preview already exists: ${id}`, 409);
-      }
-      const now = new Date().toISOString();
-      const record: PreviewRecord = {
-        id,
-        title,
-        tags:
-          typeof input.tags === "string"
-            ? input.tags.split(",").filter(Boolean)
-            : [],
-        source:
-          typeof input.source === "string"
-            ? input.source
-            : `export default () => <div>${title}</div>;`,
-        createdAt: now,
-        updatedAt: now,
-      };
-      if (typeof input.description === "string" && input.description) {
-        record.description = input.description;
-      }
-      if (input.ownerId) {
-        record.ownerId = input.ownerId;
-      }
+      const prepared = prepareCreate(input);
+      const id = prepared.explicitId
+        ? (() => {
+            if (records.has(prepared.explicitId)) {
+              throw new LabError(
+                `Preview already exists: ${prepared.explicitId}`,
+                409,
+              );
+            }
+            return prepared.explicitId;
+          })()
+        : conflictId(records.keys(), baseIdForTitle(prepared.title));
+      const record = finalizeCreate(prepared, id, new Date().toISOString());
       records.set(id, record);
       return record;
     },
@@ -60,32 +53,7 @@ function memoryStore(): PreviewStore {
       if (!existing) {
         throw new LabError(`Preview not found: ${id}`, 404);
       }
-      const next: PreviewRecord = {
-        ...existing,
-        title: input.title !== undefined ? String(input.title) : existing.title,
-        source:
-          input.source !== undefined ? String(input.source) : existing.source,
-        updatedAt: new Date().toISOString(),
-      };
-      if (input.tags !== undefined) {
-        next.tags =
-          typeof input.tags === "string"
-            ? input.tags.split(",").filter(Boolean)
-            : Array.isArray(input.tags)
-              ? (input.tags as string[])
-              : [];
-      }
-      if (input.description !== undefined) {
-        if (input.description === "") {
-          delete next.description;
-        } else {
-          next.description = String(input.description);
-        }
-      }
-      const ownerId = existing.ownerId ?? input.ownerId;
-      if (ownerId) {
-        next.ownerId = ownerId;
-      }
+      const next = updateRecordFor(existing, input, new Date().toISOString());
       records.set(id, next);
       return next;
     },
@@ -221,15 +189,15 @@ describe("handleLabApi", () => {
     });
     expect(record.ownerId).toBeUndefined();
 
-    expect(
-      await api(store, "POST", "/api/lab/previews", {
-        ...auth,
-        body: { title: "Hero Banner" },
-      }),
-    ).toEqual({
-      status: 409,
-      body: { error: "Preview already exists: hero-banner" },
+    const duplicate = await api(store, "POST", "/api/lab/previews", {
+      ...auth,
+      body: { title: "Hero Banner" },
     });
+    expect(duplicate.status).toBe(201);
+    expect((duplicate.body as { preview: { id: string } }).preview.id).toBe(
+      "hero-banner-2",
+    );
+    await api(store, "DELETE", "/api/lab/previews/hero-banner-2", auth);
 
     const listed = await api(store, "GET", "/api/lab/previews", auth);
     expect(listed.status).toBe(200);
@@ -533,5 +501,64 @@ describe("handleLabApi", () => {
       status: 404,
       body: { error: "Preview not found: missing" },
     });
+  });
+
+  test("persists and validates dependencies, files, css, and shadcnTheme", async () => {
+    const store = memoryStore();
+    const auth = as(USER_A);
+
+    const created = await api(store, "POST", "/api/lab/previews", {
+      ...auth,
+      body: {
+        title: "Animated Modal",
+        source: "export default () => <div />;",
+        dependencies: { "framer-motion": "^12.0.0" },
+        files: {
+          "components/ui/button.tsx": "export const Button = () => null;",
+        },
+        css: ":root { --radius: 0.75rem; }",
+        shadcnTheme: true,
+      },
+    });
+    expect(created.status).toBe(201);
+    const preview = (created.body as { preview: Record<string, unknown> })
+      .preview;
+    expect(preview).toMatchObject({
+      id: "animated-modal",
+      dependencies: { "framer-motion": "^12.0.0" },
+      files: {
+        "components/ui/button.tsx": "export const Button = () => null;",
+      },
+      css: ":root { --radius: 0.75rem; }",
+      shadcnTheme: true,
+    });
+
+    const badDep = await api(store, "POST", "/api/lab/previews", {
+      ...auth,
+      body: {
+        title: "Bad Dep",
+        source: "export default () => <div />;",
+        dependencies: { "https://evil.test/x.js": "latest" },
+      },
+    });
+    expect(badDep.status).toBe(400);
+
+    const cleared = await api(
+      store,
+      "PUT",
+      "/api/lab/previews/animated-modal",
+      {
+        ...auth,
+        body: { dependencies: {}, files: {}, css: "", shadcnTheme: false },
+      },
+    );
+    expect(cleared.status).toBe(200);
+    const clearedPreview = (
+      cleared.body as { preview: Record<string, unknown> }
+    ).preview;
+    expect(clearedPreview.dependencies).toBeUndefined();
+    expect(clearedPreview.files).toBeUndefined();
+    expect(clearedPreview.css).toBeUndefined();
+    expect(clearedPreview.shadcnTheme).toBeUndefined();
   });
 });

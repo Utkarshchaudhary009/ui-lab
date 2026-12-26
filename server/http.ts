@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LabError } from "../src/lab/core.js";
+import { LabError, MAX_REQUEST_BODY_BYTES } from "../src/lab/core.js";
 import {
   createAgentKeyAuthenticate,
   createAgentKeyService,
@@ -14,7 +14,7 @@ import { createGitHubStore } from "./github-store.js";
 import { serveMcpRequest } from "./mcp.js";
 import { createMongoStore } from "./mongo-store.js";
 
-const MAX_BODY_BYTES = 300_000;
+const MAX_BODY_BYTES = MAX_REQUEST_BODY_BYTES;
 
 function originFromRequest(req: IncomingMessage): string {
   const forwardedProto = req.headers["x-forwarded-proto"];

@@ -1,5 +1,19 @@
 import { readFile } from "node:fs/promises";
+import { pinnedRegistryFetch } from "../server/registry-fetch";
+import {
+  collectPreviewImports,
+  extractSourceMeta,
+  normalizeCss,
+  normalizeDependencies,
+  normalizeFiles,
+  type PreviewDependencies,
+  type PreviewFiles,
+} from "../src/lab/core";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter";
+import {
+  registryTargetFromAlias,
+  resolveRegistryItems,
+} from "../src/lab/shadcn";
 import {
   createPreview,
   deletePreview,
@@ -35,7 +49,7 @@ function usage(): void {
 Local (default, edits previews/<id>.tsx):
   bun run lab list [--search <text>] [--tag <tags>] [--json]
   bun run lab new <title> [--tags a,b]
-  bun run lab publish <file> [--id <id>] [--title <title>]
+  bun run lab publish <file> [--id <id>] [--title <title>] [--dep a,b] [--shadcn button,dialog] [--shadcn-theme] [--css theme.css] [--attach lib/utils.ts=./utils.ts]
   bun run lab rename <id> <new title>
   bun run lab rm <id>
   bun run lab get <id> [--json]
@@ -43,6 +57,7 @@ Local (default, edits previews/<id>.tsx):
 
 Remote (set UI_LAB_URL and UI_LAB_TOKEN, or pass --url and --token):
   bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card
+  bun run lab publish ./modal.tsx --shadcn dialog,card --dep framer-motion@12
   bun run lab publish ./card.tsx --id pricing-card
   bun run lab list [--search <text>] [--tag <tags>] [--mine] [--json]
   bun run lab get pricing-card [--json]
@@ -50,8 +65,10 @@ Remote (set UI_LAB_URL and UI_LAB_TOKEN, or pass --url and --token):
   bun run lab rm pricing-card
   bun run lab open pricing-card
 
-A preview file default-exports a React component and may export meta with
-title, description, and tags. Previews can import react and lucide-react.`);
+A preview file default-exports a React component and may declare everything
+inside export const meta = { title, description, tags, dependencies, shadcn,
+shadcnTheme, css }. Bare npm imports and @/components/ui/* shadcn imports are
+auto-detected directly from the file; CLI flags are optional overrides.`);
 }
 
 function formatPreview(preview: PreviewSummary): string {
@@ -70,7 +87,14 @@ const VALUE_FLAGS = new Set([
   "description",
   "url",
   "token",
+  "dep",
+  "deps",
+  "shadcn",
+  "css",
+  "attach",
 ]);
+
+const REPEATABLE_FLAGS = new Set(["dep", "deps", "shadcn", "attach"]);
 
 export function listSearchParams(flags: Map<string, string>): URLSearchParams {
   const params = new URLSearchParams();
@@ -107,6 +131,10 @@ export function splitArgs(argv: string[]): {
       flags.set("mine", "true");
       continue;
     }
+    if (arg === "--shadcn-theme") {
+      flags.set("shadcn-theme", "true");
+      continue;
+    }
     if (arg === "--help" || arg === "-h") {
       flags.set("help", "true");
       continue;
@@ -132,7 +160,12 @@ export function splitArgs(argv: string[]): {
       if (value === undefined) {
         throw new Error(`--${name} needs a value`);
       }
-      flags.set(name, value);
+      if (REPEATABLE_FLAGS.has(name)) {
+        const previous = flags.get(name);
+        flags.set(name, previous ? `${previous},${value}` : value);
+      } else {
+        flags.set(name, value);
+      }
       continue;
     }
     if (arg.startsWith("-")) {
@@ -207,6 +240,77 @@ function printRecord(
   console.log(`Open ${preview.url}`);
 }
 
+async function resolvePublishExtras(
+  source: string,
+  flags: Map<string, string>,
+): Promise<{
+  dependencies?: PreviewDependencies;
+  files?: PreviewFiles;
+  css?: string;
+  shadcnTheme?: boolean;
+}> {
+  const sourceMeta = extractSourceMeta(source);
+  const depParts = [flags.get("dep"), flags.get("deps")]
+    .filter((value): value is string => Boolean(value))
+    .join(",");
+  const flagDeps = depParts ? normalizeDependencies(depParts) : undefined;
+  let dependencies: PreviewDependencies | undefined =
+    sourceMeta.dependencies || flagDeps
+      ? { ...(sourceMeta.dependencies ?? {}), ...(flagDeps ?? {}) }
+      : undefined;
+  let files: PreviewFiles | undefined;
+  const attachRaw = flags.get("attach");
+  if (attachRaw) {
+    const rawFiles: Record<string, string> = {};
+    for (const entry of attachRaw.split(",")) {
+      const trimmed = entry.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const sep = trimmed.indexOf("=");
+      if (sep <= 0) {
+        throw new Error(
+          `Invalid --attach value "${trimmed}". Use virtual/path.tsx=./local/path.tsx`,
+        );
+      }
+      const virtualPath = trimmed.slice(0, sep).trim();
+      const localPath = trimmed.slice(sep + 1).trim();
+      rawFiles[virtualPath] = await readSourceFile(localPath);
+    }
+    files = normalizeFiles(rawFiles);
+  }
+  const cssPath = flags.get("css");
+  const css = cssPath
+    ? normalizeCss(await readSourceFile(cssPath))
+    : sourceMeta.css;
+  let shadcnTheme: boolean | undefined = flags.has("shadcn-theme")
+    ? true
+    : sourceMeta.shadcnTheme;
+
+  const autoShadcn = collectPreviewImports(source, files)
+    .missingFiles.map((spec) => registryTargetFromAlias(spec))
+    .filter((item): item is string => Boolean(item));
+  const flagShadcn = (flags.get("shadcn") ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const targets = [
+    ...new Set([...(sourceMeta.shadcn ?? []), ...autoShadcn, ...flagShadcn]),
+  ];
+  if (targets.length > 0) {
+    const bundle = await resolveRegistryItems(targets, {
+      existingFiles: files,
+      fetchImpl: pinnedRegistryFetch as typeof fetch,
+    });
+    files = { ...bundle.files, ...(files ?? {}) };
+    dependencies = { ...bundle.dependencies, ...(dependencies ?? {}) };
+    if (shadcnTheme === undefined) {
+      shadcnTheme = bundle.shadcnTheme;
+    }
+  }
+  return { dependencies, files, css, shadcnTheme };
+}
+
 async function publish(
   rest: string[],
   flags: Map<string, string>,
@@ -220,6 +324,7 @@ async function publish(
   const description = flags.get("description");
   const tags = flags.get("tags");
   const id = flags.get("id");
+  const extras = await resolvePublishExtras(source, flags);
 
   if (isRemote(flags)) {
     const body: Record<string, unknown> = { source };
@@ -227,6 +332,14 @@ async function publish(
     if (title !== undefined) body.title = title;
     if (description !== undefined) body.description = description;
     if (tags !== undefined) body.tags = tags;
+    if (extras.dependencies !== undefined) {
+      body.dependencies = extras.dependencies;
+    }
+    if (extras.files !== undefined) body.files = extras.files;
+    if (extras.css !== undefined) body.css = extras.css;
+    if (extras.shadcnTheme !== undefined) {
+      body.shadcnTheme = extras.shadcnTheme;
+    }
 
     if (id) {
       try {
@@ -263,6 +376,10 @@ async function publish(
     id,
     title,
     source,
+    dependencies: extras.dependencies,
+    files: extras.files,
+    css: extras.css,
+    shadcnTheme: extras.shadcnTheme,
   });
   const file = `previews/${preview.id}.tsx`;
   if (flags.has("json")) {

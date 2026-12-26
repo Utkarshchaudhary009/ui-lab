@@ -2,6 +2,19 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import {
+  collectPreviewImports,
+  extractSourceMeta,
+  normalizeDependencies,
+  normalizeFiles,
+  type PreviewDependencies,
+  type PreviewFiles,
+} from "../src/lab/core.js";
+import {
+  fetchShadcnCatalog,
+  registryTargetFromAlias,
+  resolveRegistryItems,
+} from "../src/lab/shadcn.js";
 import { type ApiResponse, handleLabApi } from "./api.js";
 import type {
   Authenticate,
@@ -9,9 +22,36 @@ import type {
   AuthUser,
 } from "./auth.js";
 import type { PreviewStore } from "./github-store.js";
+import { pinnedRegistryFetch } from "./registry-fetch.js";
+
+function collectShadcnTargets(
+  source: string | undefined,
+  explicit: string | string[] | undefined,
+  existingFiles: PreviewFiles | undefined,
+): string[] {
+  const fromArg = Array.isArray(explicit)
+    ? explicit
+    : typeof explicit === "string"
+      ? explicit.split(",")
+      : [];
+  const meta = source ? extractSourceMeta(source) : undefined;
+  const fromMeta = meta?.shadcn ?? [];
+  const fromImports = source
+    ? collectPreviewImports(source, existingFiles)
+        .missingFiles.map((spec) => registryTargetFromAlias(spec))
+        .filter((item): item is string => Boolean(item))
+    : [];
+  return [
+    ...new Set(
+      [...fromArg, ...fromMeta, ...fromImports]
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
 
 const SERVER_INSTRUCTIONS =
-  "UI Lab publishes throwaway React UI previews and returns live URLs. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. To publish, call publish_preview, then reply to the user with the returned url (and embedUrl when they want it standalone). Use update_preview with the same id to revise, list_previews to search/filter your visible previews by query, tags, or ownership, and delete_preview to clean up experiments.";
+  "UI Lab publishes React UI previews and returns live URLs. Declare everything directly inside the TSX file: bare npm imports (loaded via esm.sh with a single React instance), `@/components/ui/*` shadcn imports (auto-resolved), and optional `export const meta = { title, description, tags, dependencies, shadcn, shadcnTheme, css }`. Call `publish_preview` with `{ source }` and reply with the returned `url`. You can also pass explicit `dependencies`, `files`, `css`, `shadcnTheme`, or `shadcn` overrides, and browse shadcn components with `search_shadcn`.";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -128,17 +168,45 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
   );
 
   server.registerTool(
+    "search_shadcn",
+    {
+      title: "Search shadcn/ui components",
+      description:
+        "Search or list shadcn/ui registry components you can pass in `shadcn` to `publish_preview` or `update_preview`.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Optional substring filter for component names"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ query }) => {
+      const catalog = await fetchShadcnCatalog();
+      const needle = query?.trim().toLowerCase() ?? "";
+      const components = needle
+        ? catalog.filter(
+            (item) =>
+              item.name.toLowerCase().includes(needle) ||
+              item.description?.toLowerCase().includes(needle),
+          )
+        : catalog;
+      return okResult({ components });
+    },
+  );
+
+  server.registerTool(
     "publish_preview",
     {
       title: "Publish preview",
       description:
-        "Create a preview or update it when `id` matches an existing preview. Provide TSX source default-exporting a React component. Returns the preview with `url` (view) and `file`; reply to the user with that URL.",
+        "Create a preview or update it when `id` matches an existing preview. Provide TSX source default-exporting a React component. Optionally include npm `dependencies`, companion `files`, custom `css`, `shadcnTheme`, or `shadcn` component names/registry URLs to auto-install. Returns the preview with `url` and `file`; reply to the user with that URL.",
       inputSchema: {
         source: z
           .string()
           .min(1)
           .describe(
-            "TSX source with a default-exported React component; may include export const meta = { title, description, tags }",
+            "TSX source with a default-exported React component; may include export const meta = { title, description, tags, dependencies }",
           ),
         id: z
           .string()
@@ -152,34 +220,125 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
           .union([z.string(), z.array(z.string())])
           .optional()
           .describe("Tags as an array or comma-separated string"),
+        dependencies: z
+          .union([
+            z.record(z.string(), z.string()),
+            z.array(z.string()),
+            z.string(),
+          ])
+          .optional()
+          .describe(
+            "Optional npm dependencies map ({ recharts: '^2.15.0' }) or list (['framer-motion@12'])",
+          ),
+        files: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe(
+            "Optional companion virtual files keyed by path (e.g. 'components/ui/button.tsx', 'lib/utils.ts')",
+          ),
+        css: z
+          .string()
+          .optional()
+          .describe(
+            "Optional Tailwind v4 / custom CSS injected into the preview",
+          ),
+        shadcnTheme: z
+          .boolean()
+          .optional()
+          .describe(
+            "Enable shadcn/ui Tailwind v4 theme variables (:root, .dark, @theme inline)",
+          ),
+        shadcn: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe(
+            "shadcn/ui component names (e.g. ['button', 'dialog']) or HTTPS registry item URLs to auto-resolve and attach",
+          ),
       },
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (args) => {
-      const id = args.id?.trim();
-      const payload = {
-        source: args.source,
-        title: args.title,
-        description: args.description,
-        tags: args.tags,
-        id: id || undefined,
-      };
-      if (id) {
-        const updated = await callApi(
-          "PUT",
-          `/api/lab/previews/${encodeURIComponent(id)}`,
-          payload,
-        );
-        if (updated.status !== 404) {
-          return resultFor(updated);
+      try {
+        const id = args.id?.trim();
+        let existingFiles: PreviewFiles | undefined;
+        let existingDeps: PreviewDependencies | undefined;
+        if (id) {
+          const existingRes = await callApi(
+            "GET",
+            `/api/lab/previews/${encodeURIComponent(id)}`,
+          );
+          if (existingRes.status === 200) {
+            const existing = (
+              existingRes.body as {
+                preview: {
+                  files?: PreviewFiles;
+                  dependencies?: PreviewDependencies;
+                };
+              }
+            ).preview;
+            existingFiles = existing.files;
+            existingDeps = existing.dependencies;
+          }
         }
+        const inputDeps = normalizeDependencies(args.dependencies);
+        const inputFiles = normalizeFiles(args.files);
+        const sourceDeps = extractSourceMeta(args.source).dependencies;
+        let mergedDeps: PreviewDependencies | undefined =
+          inputDeps ?? sourceDeps ?? existingDeps;
+        let mergedFiles: PreviewFiles | undefined = inputFiles ?? existingFiles;
+        let shadcnTheme = args.shadcnTheme;
+        const cleanTargets = collectShadcnTargets(
+          args.source,
+          args.shadcn,
+          mergedFiles,
+        );
+        if (cleanTargets.length > 0) {
+          const bundle = await resolveRegistryItems(cleanTargets, {
+            existingFiles: mergedFiles,
+            fetchImpl: pinnedRegistryFetch as typeof fetch,
+          });
+          mergedFiles = { ...bundle.files, ...(mergedFiles ?? {}) };
+          mergedDeps = { ...bundle.dependencies, ...(mergedDeps ?? {}) };
+          shadcnTheme = shadcnTheme ?? bundle.shadcnTheme;
+        }
+        const payload = {
+          source: args.source,
+          title: args.title,
+          description: args.description,
+          tags: args.tags,
+          dependencies: mergedDeps,
+          files: mergedFiles,
+          css: args.css,
+          shadcnTheme,
+          id: id || undefined,
+        };
+        if (id) {
+          const updated = await callApi(
+            "PUT",
+            `/api/lab/previews/${encodeURIComponent(id)}`,
+            payload,
+          );
+          if (updated.status !== 404) {
+            return resultFor(updated);
+          }
+        }
+        return resultFor(await callApi("POST", "/api/lab/previews", payload));
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: error instanceof Error ? error.message : String(error),
+            },
+          ],
+        };
       }
-      return resultFor(await callApi("POST", "/api/lab/previews", payload));
     },
   );
 
@@ -188,29 +347,111 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
     {
       title: "Update preview",
       description:
-        "Update fields of an existing preview you own. Omitted fields stay unchanged; pass an empty description to clear it.",
+        "Update fields of an existing preview you own. Omitted fields stay unchanged; pass empty strings/objects to clear them. Pass `shadcn` to merge shadcn/ui components into the preview.",
       inputSchema: {
         id: z.string().min(1).describe("Preview id"),
         title: z.string().optional(),
         description: z.string().optional(),
         tags: z.union([z.string(), z.array(z.string())]).optional(),
         source: z.string().optional(),
+        dependencies: z
+          .union([
+            z.record(z.string(), z.string()),
+            z.array(z.string()),
+            z.string(),
+          ])
+          .optional(),
+        files: z.record(z.string(), z.string()).optional(),
+        css: z.string().optional(),
+        shadcnTheme: z.boolean().optional(),
+        shadcn: z.union([z.string(), z.array(z.string())]).optional(),
       },
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
-    async ({ id, ...rest }) =>
-      resultFor(
-        await callApi(
-          "PUT",
-          `/api/lab/previews/${encodeURIComponent(id)}`,
-          rest,
-        ),
-      ),
+    async ({ id, shadcn, ...rest }) => {
+      try {
+        let payload: Record<string, unknown> = { ...rest };
+        const needsExisting =
+          shadcn !== undefined ||
+          (rest.source !== undefined &&
+            collectShadcnTargets(
+              rest.source,
+              undefined,
+              normalizeFiles(rest.files),
+            ).length > 0);
+        if (needsExisting) {
+          const existingRes = await callApi(
+            "GET",
+            `/api/lab/previews/${encodeURIComponent(id)}`,
+          );
+          if (existingRes.status >= 400) {
+            return errorResult(existingRes);
+          }
+          const existing = (
+            existingRes.body as {
+              preview: {
+                files?: PreviewFiles;
+                dependencies?: PreviewDependencies;
+              };
+            }
+          ).preview;
+          const nextFilesInput = normalizeFiles(rest.files);
+          const nextDepsInput = normalizeDependencies(rest.dependencies);
+          const combinedFiles = {
+            ...(existing.files ?? {}),
+            ...(nextFilesInput ?? {}),
+          };
+          const cleanTargets = collectShadcnTargets(
+            rest.source,
+            shadcn,
+            combinedFiles,
+          );
+          if (cleanTargets.length > 0) {
+            const bundle = await resolveRegistryItems(cleanTargets, {
+              existingFiles: combinedFiles,
+              fetchImpl: pinnedRegistryFetch as typeof fetch,
+            });
+            payload = {
+              ...payload,
+              files:
+                rest.files !== undefined
+                  ? { ...bundle.files, ...(nextFilesInput ?? {}) }
+                  : { ...combinedFiles, ...bundle.files },
+              dependencies:
+                rest.dependencies !== undefined
+                  ? { ...bundle.dependencies, ...(nextDepsInput ?? {}) }
+                  : {
+                      ...bundle.dependencies,
+                      ...(existing.dependencies ?? {}),
+                    },
+              shadcnTheme: rest.shadcnTheme ?? true,
+            };
+          }
+        }
+        return resultFor(
+          await callApi(
+            "PUT",
+            `/api/lab/previews/${encodeURIComponent(id)}`,
+            payload,
+          ),
+        );
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: error instanceof Error ? error.message : String(error),
+            },
+          ],
+        };
+      }
+    },
   );
 
   server.registerTool(

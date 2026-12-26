@@ -10,7 +10,11 @@ import {
   listPreviews,
   updatePreview,
 } from "./scripts/lab-store.ts";
-import type { PreviewRecord, PreviewSummary } from "./src/lab/core.ts";
+import {
+  MAX_REQUEST_BODY_BYTES,
+  type PreviewRecord,
+  type PreviewSummary,
+} from "./src/lab/core.ts";
 import { applyPreviewFilters, parsePreviewFilters } from "./src/lab/filter.ts";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -26,7 +30,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > 300_000) {
+    if (size > MAX_REQUEST_BODY_BYTES) {
       throw new LabError("Request body too large", 413);
     }
     chunks.push(buffer);
@@ -109,6 +113,10 @@ function labApi(): Plugin {
                 description: body.description,
                 source: body.source,
                 id: body.id,
+                dependencies: body.dependencies,
+                files: body.files,
+                css: body.css,
+                shadcnTheme: body.shadcnTheme,
               });
               const record = await getPreview(created.id);
               sendJson(res, 201, { preview: recordWithUrl(record, origin) });
@@ -142,6 +150,10 @@ function labApi(): Plugin {
               description: body.description,
               tags: body.tags,
               source: body.source,
+              dependencies: body.dependencies,
+              files: body.files,
+              css: body.css,
+              shadcnTheme: body.shadcnTheme,
             });
             sendJson(res, 200, { preview: recordWithUrl(record, origin) });
             return;

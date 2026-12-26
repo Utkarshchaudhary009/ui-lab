@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   deletePreview,
@@ -14,10 +14,15 @@ import {
   ExpandIcon,
   ExternalIcon,
   MonitorIcon,
+  MoonIcon,
+  PackageIcon,
   PhoneIcon,
+  SunIcon,
   TabletIcon,
   TrashIcon,
 } from "./icons";
+import { resolvedPackageMap } from "./libraries";
+import { LibrariesDrawer } from "./libraries-drawer";
 import { embedPath } from "./route";
 import { MissingPreview } from "./status-pages";
 
@@ -47,6 +52,11 @@ export function PreviewPage({ id }: { id: string }) {
   const [loaded, setLoaded] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [librariesOpen, setLibrariesOpen] = useState(false);
+  const [darkPreview, setDarkPreview] = useState(false);
+  const [iframeKey, setIframeKey] = useState(0);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const closeLibraries = useCallback(() => setLibrariesOpen(false), []);
   const authKey = auth.isLoaded ? (auth.userId ?? "anon") : "loading";
 
   useEffect(() => {
@@ -126,6 +136,27 @@ export function PreviewPage({ id }: { id: string }) {
   const active =
     VIEWPORTS.find((item) => item.key === viewport) ?? VIEWPORTS[3];
   const canManage = !config.requiresAuth || preview.canManage;
+  const packageCount = Object.keys(
+    resolvedPackageMap({
+      source: preview.source,
+      dependencies: preview.dependencies,
+      files: preview.files,
+    }),
+  ).length;
+  const fileCount = preview.files ? Object.keys(preview.files).length : 0;
+  const libraryBadgeCount = packageCount + fileCount;
+  const previewSrc = darkPreview
+    ? `${embedPath(preview.id)}?theme=dark`
+    : embedPath(preview.id);
+
+  function toggleDarkPreview() {
+    const next = !darkPreview;
+    setDarkPreview(next);
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: "ui-lab-theme", dark: next },
+      "*",
+    );
+  }
 
   async function handleDelete() {
     if (!preview) {
@@ -175,11 +206,43 @@ export function PreviewPage({ id }: { id: string }) {
             </p>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleDarkPreview}
+              aria-pressed={darkPreview}
+              aria-label={
+                darkPreview
+                  ? "Switch preview to light mode"
+                  : "Switch preview to dark mode"
+              }
+              title={darkPreview ? "Light mode" : "Dark mode"}
+              className={`inline-flex h-11 min-w-11 items-center justify-center rounded-lg border px-2.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                darkPreview
+                  ? "border-slate-700 bg-slate-900 text-slate-100 hover:bg-slate-800"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {darkPreview ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLibrariesOpen(true)}
+              aria-label="Open libraries and styles"
+              className="inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <PackageIcon size={16} />
+              <span className="hidden lg:inline">Libraries</span>
+              {libraryBadgeCount > 0 ? (
+                <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-indigo-700">
+                  {libraryBadgeCount}
+                </span>
+              ) : null}
+            </button>
             <div className="hidden md:block">
               <CopyCommand command={preview.url} label="Copy link" />
             </div>
             <a
-              href={embedPath(preview.id)}
+              href={previewSrc}
               target="_blank"
               rel="noreferrer"
               aria-label="Open standalone in a new tab"
@@ -258,13 +321,35 @@ export function PreviewPage({ id }: { id: string }) {
             </div>
           ) : null}
           <iframe
+            key={iframeKey}
+            ref={iframeRef}
             title={`Preview: ${preview.title}`}
-            src={embedPath(preview.id)}
-            onLoad={() => setLoaded(true)}
+            src={previewSrc}
+            onLoad={() => {
+              setLoaded(true);
+              if (darkPreview) {
+                iframeRef.current?.contentWindow?.postMessage(
+                  { type: "ui-lab-theme", dark: true },
+                  "*",
+                );
+              }
+            }}
             className="block h-full w-full border-0 bg-white"
           />
         </div>
       </main>
+      {librariesOpen ? (
+        <LibrariesDrawer
+          preview={preview}
+          canManage={canManage}
+          onClose={closeLibraries}
+          onUpdated={(next) => {
+            setPreview(next);
+            setLoaded(false);
+            setIframeKey((value) => value + 1);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -470,8 +470,29 @@ export function Gallery({
                         {preview.description}
                       </p>
                     ) : null}
-                    {preview.tags.length > 0 ? (
+                    {preview.tags.length > 0 ||
+                    preview.shadcnTheme ||
+                    (preview.libraryCount ?? 0) > 0 ||
+                    (preview.dependencies &&
+                      Object.keys(preview.dependencies).length > 0) ? (
                       <div className="mt-2 flex flex-wrap gap-1.5">
+                        {preview.shadcnTheme ? (
+                          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700">
+                            shadcn/ui
+                          </span>
+                        ) : null}
+                        {(() => {
+                          const libCount =
+                            preview.libraryCount ??
+                            (preview.dependencies
+                              ? Object.keys(preview.dependencies).length
+                              : 0);
+                          return libCount > 0 ? (
+                            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
+                              {libCount} {libCount === 1 ? "lib" : "libs"}
+                            </span>
+                          ) : null;
+                        })()}
                         {preview.tags.map((tag) => (
                           <span
                             key={tag}

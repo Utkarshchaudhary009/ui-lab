@@ -128,6 +128,7 @@ describe("UI Lab MCP server", () => {
       expect(tools.tools.map((tool) => tool.name)).toEqual([
         "list_previews",
         "get_preview",
+        "search_shadcn",
         "publish_preview",
         "update_preview",
         "delete_preview",
