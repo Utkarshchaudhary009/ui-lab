@@ -215,4 +215,64 @@ describe("preview store CRUD", () => {
     expect(edited.source).toContain("Three");
     expect(edited.source).toContain('title: "Edited Card"');
   });
+
+  test("persists, updates, clears, renames, and deletes library sidecars", async () => {
+    const dir = await tempDir();
+    const created = await createPreview(
+      {
+        title: "Shadcn Card",
+        source: `export const meta = { title: "Shadcn Card" }; export default () => <div />;`,
+        dependencies: { "framer-motion": "^12.0.0" },
+        files: {
+          "components/ui/button.tsx": "export const Button = () => null;",
+        },
+        css: ":root { --radius: 0.5rem; }",
+        shadcnTheme: true,
+      },
+      dir,
+    );
+    expect(created.dependencies).toEqual({ "framer-motion": "^12.0.0" });
+    expect(created.fileCount).toBe(1);
+    expect(created.shadcnTheme).toBe(true);
+
+    const record = await getPreview(created.id, dir);
+    expect(record.files).toEqual({
+      "components/ui/button.tsx": "export const Button = () => null;",
+    });
+    expect(record.css).toBe(":root { --radius: 0.5rem; }");
+
+    const renamed = await renamePreview(created.id, "Motion Card", dir);
+    expect(renamed.id).toBe("motion-card");
+    const moved = await getPreview("motion-card", dir);
+    expect(moved.dependencies).toEqual({ "framer-motion": "^12.0.0" });
+    expect(moved.shadcnTheme).toBe(true);
+
+    const cleared = await updatePreview(
+      "motion-card",
+      { dependencies: {}, files: {}, css: "", shadcnTheme: false },
+      dir,
+    );
+    expect(cleared.dependencies).toBeUndefined();
+    expect(cleared.files).toBeUndefined();
+    expect(cleared.css).toBeUndefined();
+    expect(cleared.shadcnTheme).toBeUndefined();
+    await deletePreview("motion-card", dir);
+  });
+
+  test("reads dependencies, css, and shadcnTheme directly from TSX meta without sidecar", async () => {
+    const dir = await tempDir();
+    const source = `
+      export const meta = {
+        title: "Self Contained",
+        dependencies: { "framer-motion": "12" },
+        shadcnTheme: true,
+        css: ":root { --radius: 1rem; }",
+      };
+      export default () => <div />;
+    `;
+    const published = await publishPreview({ source }, dir);
+    expect(published.dependencies).toEqual({ "framer-motion": "12" });
+    expect(published.shadcnTheme).toBe(true);
+    expect(published.css).toBe(":root { --radius: 1rem; }");
+  });
 });

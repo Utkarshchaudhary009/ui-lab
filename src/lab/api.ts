@@ -1,4 +1,9 @@
-import type { PreviewRecord, PreviewSummary } from "./core";
+import type {
+  PreviewDependencies,
+  PreviewFiles,
+  PreviewRecord,
+  PreviewSummary,
+} from "./core";
 
 export type LabPreview = Omit<PreviewRecord, "ownerId"> & {
   file: string;
@@ -95,6 +100,10 @@ export async function createPreview(input: {
   description?: string;
   tags?: string | string[];
   source?: string;
+  dependencies?: PreviewDependencies | string[] | string;
+  files?: PreviewFiles;
+  css?: string;
+  shadcnTheme?: boolean;
 }): Promise<LabPreview> {
   const data = await request<{ preview: LabPreview }>("/api/lab/previews", {
     method: "POST",
@@ -110,6 +119,10 @@ export async function updatePreview(
     description?: string | null;
     tags?: string | string[];
     source?: string;
+    dependencies?: PreviewDependencies | string[] | string | null;
+    files?: PreviewFiles | null;
+    css?: string | null;
+    shadcnTheme?: boolean | null;
   },
 ): Promise<LabPreview> {
   const data = await request<{ preview: LabPreview }>(

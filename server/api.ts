@@ -83,6 +83,10 @@ function pickCreateInput(body: Record<string, unknown>): CreateInput {
     description: body.description,
     tags: body.tags,
     source: body.source,
+    dependencies: body.dependencies,
+    files: body.files,
+    css: body.css,
+    shadcnTheme: body.shadcnTheme,
   };
 }
 
@@ -92,6 +96,10 @@ function pickUpdateInput(body: Record<string, unknown>): UpdateInput {
     description: body.description,
     tags: body.tags,
     source: body.source,
+    dependencies: body.dependencies,
+    files: body.files,
+    css: body.css,
+    shadcnTheme: body.shadcnTheme,
   };
 }
 

@@ -47,7 +47,7 @@ export function openApiDocument(origin: string) {
       title: "UI Lab API",
       version: "1.0.0",
       description:
-        "Publish, search, filter, inspect, update, and delete React TSX UI previews and open their live URLs. Reads are public. Writes need an agent key from the UI Lab gallery (Agent keys) passed as Authorization: Bearer <key>, or a Clerk session, MCP, or OAuth token. Previews default-export a React component, may export meta { title, description, tags }, may import react and lucide-react, and can use Tailwind CSS v4 classes. MCP endpoint: /api/mcp.",
+        "Publish, search, filter, inspect, update, and delete React TSX UI previews and open their live URLs. Reads are public. Writes need an agent key from the UI Lab gallery (Agent keys) passed as Authorization: Bearer <key>, or a Clerk session, MCP, or OAuth token. Previews default-export a React component, may export meta { title, description, tags, dependencies }, can import react, lucide-react, and any npm package (via esm.sh), and can include companion files (`@/...`), custom Tailwind v4 CSS, and shadcnTheme tokens. MCP endpoint: /api/mcp.",
     },
     servers: [{ url: base, description: "UI Lab deployment" }],
     tags: [{ name: "previews" }, { name: "keys" }, { name: "mcp" }],
@@ -430,6 +430,12 @@ export function openApiDocument(origin: string) {
             description: { type: "string" },
             tags: { type: "array", items: { type: "string" } },
             file: { type: "string", example: "previews/pricing-card.tsx" },
+            dependencies: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
+            fileCount: { type: "integer" },
+            shadcnTheme: { type: "boolean" },
             updatedAt: { type: "string", format: "date-time" },
             url: {
               type: "string",
@@ -447,6 +453,11 @@ export function openApiDocument(origin: string) {
               required: ["source", "createdAt", "updatedAt"],
               properties: {
                 source: { type: "string" },
+                files: {
+                  type: "object",
+                  additionalProperties: { type: "string" },
+                },
+                css: { type: "string" },
                 createdAt: { type: "string", format: "date-time" },
                 updatedAt: { type: "string", format: "date-time" },
               },
@@ -473,7 +484,25 @@ export function openApiDocument(origin: string) {
             source: {
               type: "string",
               description:
-                "TSX source with a default-exported React component. May include export const meta = { title, description, tags }.",
+                "TSX source with a default-exported React component. May include export const meta = { title, description, tags, dependencies }.",
+            },
+            dependencies: {
+              type: "object",
+              additionalProperties: { type: "string" },
+              description: "Optional npm package versions map.",
+            },
+            files: {
+              type: "object",
+              additionalProperties: { type: "string" },
+              description: "Optional companion virtual files keyed by path.",
+            },
+            css: {
+              type: "string",
+              description: "Optional custom Tailwind v4 CSS.",
+            },
+            shadcnTheme: {
+              type: "boolean",
+              description: "Enable shadcn/ui Tailwind v4 theme variables.",
             },
           },
         },
@@ -489,6 +518,16 @@ export function openApiDocument(origin: string) {
               ],
             },
             source: { type: "string" },
+            dependencies: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
+            files: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
+            css: { type: "string" },
+            shadcnTheme: { type: "boolean" },
           },
         },
         AgentKey: {

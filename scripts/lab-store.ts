@@ -8,13 +8,20 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
+  extractSourceMeta,
   extractTags,
   LabError,
+  normalizeCss,
+  normalizeDependencies,
   normalizeDescription,
+  normalizeFiles,
+  normalizeShadcnTheme,
   normalizeSource,
   normalizeTags,
   normalizeTitle,
   PREVIEW_ID_PATTERN,
+  type PreviewDependencies,
+  type PreviewFiles,
   type PreviewMetadata,
   type PreviewRecord,
   type PreviewSummary,
@@ -67,6 +74,69 @@ async function fileTimestamps(
   }
 }
 
+export function previewSidecarPath(
+  id: string,
+  dir: string = PREVIEWS_DIR,
+): string {
+  validateId(id);
+  const resolved = path.resolve(dir, `${id}.lab.json`);
+  if (!resolved.startsWith(`${path.resolve(dir)}${path.sep}`)) {
+    throw new LabError("Preview path escapes previews directory", 400);
+  }
+  return resolved;
+}
+
+type SidecarData = {
+  dependencies?: PreviewDependencies;
+  files?: PreviewFiles;
+  css?: string;
+  shadcnTheme?: boolean;
+};
+
+async function readSidecar(
+  id: string,
+  dir: string = PREVIEWS_DIR,
+): Promise<SidecarData> {
+  try {
+    const raw = await readFile(previewSidecarPath(id, dir), "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      dependencies: normalizeDependencies(parsed.dependencies),
+      files: normalizeFiles(parsed.files),
+      css: normalizeCss(parsed.css),
+      shadcnTheme: normalizeShadcnTheme(parsed.shadcnTheme),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function writeSidecar(
+  id: string,
+  data: SidecarData,
+  dir: string = PREVIEWS_DIR,
+): Promise<void> {
+  const file = previewSidecarPath(id, dir);
+  const payload: SidecarData = {};
+  if (data.dependencies && Object.keys(data.dependencies).length > 0) {
+    payload.dependencies = data.dependencies;
+  }
+  if (data.files && Object.keys(data.files).length > 0) {
+    payload.files = data.files;
+  }
+  if (data.css) {
+    payload.css = data.css;
+  }
+  if (data.shadcnTheme) {
+    payload.shadcnTheme = true;
+  }
+  if (Object.keys(payload).length === 0) {
+    await unlink(file).catch(() => undefined);
+    return;
+  }
+  await writeFile(file, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+}
+
 async function readRecord(
   id: string,
   dir: string = PREVIEWS_DIR,
@@ -79,6 +149,8 @@ async function readRecord(
     throw new LabError(`Preview not found: ${id}`, 404);
   }
   const meta = parsePreviewMeta(source, id);
+  const sourceMeta = extractSourceMeta(source);
+  const sidecar = await readSidecar(id, dir);
   const timestamps = await fileTimestamps(file);
   const record: PreviewRecord = {
     id,
@@ -89,6 +161,23 @@ async function readRecord(
   };
   if (meta.description) {
     record.description = meta.description;
+  }
+  const mergedDeps = {
+    ...(sourceMeta.dependencies ?? {}),
+    ...(sidecar.dependencies ?? {}),
+  };
+  if (Object.keys(mergedDeps).length > 0) {
+    record.dependencies = mergedDeps;
+  }
+  if (sidecar.files) {
+    record.files = sidecar.files;
+  }
+  const css = sidecar.css ?? sourceMeta.css;
+  if (css) {
+    record.css = css;
+  }
+  if (sidecar.shadcnTheme ?? sourceMeta.shadcnTheme) {
+    record.shadcnTheme = true;
   }
   return record;
 }
@@ -164,6 +253,10 @@ export async function createPreview(
     description?: unknown;
     source?: unknown;
     id?: unknown;
+    dependencies?: unknown;
+    files?: unknown;
+    css?: unknown;
+    shadcnTheme?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewSummary> {
@@ -183,6 +276,10 @@ export async function createPreview(
       : meta?.description;
   const tags =
     input.tags !== undefined ? normalizeTags(input.tags) : (meta?.tags ?? []);
+  const dependencies = normalizeDependencies(input.dependencies);
+  const files = normalizeFiles(input.files);
+  const css = normalizeCss(input.css);
+  const shadcnTheme = normalizeShadcnTheme(input.shadcnTheme);
   await mkdir(dir, { recursive: true });
   const base = explicitId ?? slugify(title);
   const { id } = await writeNewPreview(base, dir, (candidate) => {
@@ -193,6 +290,7 @@ export async function createPreview(
     }
     return templateFor(candidate, title, tags, description);
   });
+  await writeSidecar(id, { dependencies, files, css, shadcnTheme }, dir);
   return toSummary(await readRecord(id, dir));
 }
 
@@ -203,6 +301,10 @@ export async function publishPreview(
     description?: unknown;
     tags?: unknown;
     source: unknown;
+    dependencies?: unknown;
+    files?: unknown;
+    css?: unknown;
+    shadcnTheme?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewRecord> {
@@ -224,6 +326,23 @@ export async function publishPreview(
   } catch {
     exists = false;
   }
+  const existingSidecar = exists ? await readSidecar(currentId, dir) : {};
+  const nextSidecar: SidecarData = {
+    dependencies:
+      input.dependencies !== undefined
+        ? normalizeDependencies(input.dependencies)
+        : existingSidecar.dependencies,
+    files:
+      input.files !== undefined
+        ? normalizeFiles(input.files)
+        : existingSidecar.files,
+    css:
+      input.css !== undefined ? normalizeCss(input.css) : existingSidecar.css,
+    shadcnTheme:
+      input.shadcnTheme !== undefined
+        ? normalizeShadcnTheme(input.shadcnTheme)
+        : existingSidecar.shadcnTheme,
+  };
   let nextSource = source;
   if (input.title !== undefined) {
     const title = normalizeTitle(input.title);
@@ -234,9 +353,11 @@ export async function publishPreview(
   }
   if (exists) {
     await writeFile(target, nextSource, "utf8");
+    await writeSidecar(currentId, nextSidecar, dir);
     return readRecord(currentId, dir);
   }
   const { id } = await writeNewPreview(currentId, dir, () => nextSource);
+  await writeSidecar(id, nextSidecar, dir);
   return readRecord(id, dir);
 }
 
@@ -264,6 +385,10 @@ export async function updatePreview(
     description?: unknown;
     tags?: unknown;
     source?: unknown;
+    dependencies?: unknown;
+    files?: unknown;
+    css?: unknown;
+    shadcnTheme?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewRecord> {
@@ -286,7 +411,21 @@ export async function updatePreview(
   if (input.tags !== undefined) {
     normalizeTags(input.tags);
   }
+  const nextSidecar: SidecarData = {
+    dependencies:
+      input.dependencies !== undefined
+        ? normalizeDependencies(input.dependencies)
+        : existing.dependencies,
+    files:
+      input.files !== undefined ? normalizeFiles(input.files) : existing.files,
+    css: input.css !== undefined ? normalizeCss(input.css) : existing.css,
+    shadcnTheme:
+      input.shadcnTheme !== undefined
+        ? normalizeShadcnTheme(input.shadcnTheme)
+        : existing.shadcnTheme,
+  };
   await writeFile(previewPath(id, dir), nextSource, "utf8");
+  await writeSidecar(id, nextSidecar, dir);
   return readRecord(id, dir);
 }
 
@@ -299,6 +438,7 @@ export async function deletePreview(
   }
   const record = await readRecord(id, dir);
   await unlink(previewPath(id, dir));
+  await unlink(previewSidecarPath(id, dir)).catch(() => undefined);
   return toSummary(record);
 }
 
@@ -325,7 +465,18 @@ export async function renamePreview(
     });
   }
   const { id: nextId } = await writeNewPreview(base, dir, () => updated);
+  await writeSidecar(
+    nextId,
+    {
+      dependencies: record.dependencies,
+      files: record.files,
+      css: record.css,
+      shadcnTheme: record.shadcnTheme,
+    },
+    dir,
+  );
   await unlink(oldPath);
+  await unlink(previewSidecarPath(id, dir)).catch(() => undefined);
   return toSummary(await readRecord(nextId, dir));
 }
 

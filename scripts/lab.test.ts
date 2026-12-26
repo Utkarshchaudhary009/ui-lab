@@ -75,4 +75,30 @@ describe("splitArgs", () => {
     expect(params.get("tag")).toBe("auth");
     expect(params.has("mine")).toBe(false);
   });
+
+  test("parses repeatable library flags and shadcn theme flag", () => {
+    const { positional, flags } = splitArgs([
+      "publish",
+      "modal.tsx",
+      "--dep",
+      "framer-motion@12",
+      "--dep",
+      "recharts",
+      "--shadcn",
+      "button",
+      "--shadcn",
+      "dialog",
+      "--shadcn-theme",
+      "--css",
+      "theme.css",
+      "--attach",
+      "lib/utils.ts=./utils.ts",
+    ]);
+    expect(positional).toEqual(["publish", "modal.tsx"]);
+    expect(flags.get("dep")).toBe("framer-motion@12,recharts");
+    expect(flags.get("shadcn")).toBe("button,dialog");
+    expect(flags.get("shadcn-theme")).toBe("true");
+    expect(flags.get("css")).toBe("theme.css");
+    expect(flags.get("attach")).toBe("lib/utils.ts=./utils.ts");
+  });
 });

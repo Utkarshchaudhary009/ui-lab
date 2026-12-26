@@ -2,8 +2,11 @@
 
 UI Lab is a fast workbench for drafting UI components and seeing them instantly, locally or hosted.
 A preview is one TSX source with a default-exported React component and optional `meta` (`title`,
-`description`, `tags`). Tailwind v4 utilities are available in every preview; previews can import
-`react` and `lucide-react`.
+`description`, `tags`, `dependencies`, `shadcn`, `shadcnTheme`, `css`). Tailwind v4 utilities are
+available in every preview; bare npm imports (loaded via `esm.sh` inside a sandboxed `srcdoc` iframe
+with an import map sharing one React instance) and `@/components/ui/*` shadcn imports are detected
+automatically straight from the file—no extra CLI flags required. Optional companion `files`
+(`@/...`), custom `css`, and `shadcnTheme` tokens support shadcn/ui and custom component libraries.
 
 ## Workflow
 
@@ -32,15 +35,19 @@ A preview is one TSX source with a default-exported React component and optional
   `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute.
   Agent guides (`.opencode/skills/ui-lab/SKILL.md` discovery stub; content served by
   `cli/src/skills.blood`) cover core workflows, preview authoring, and troubleshooting.
-- Repo `bun run lab` (remote when `UI_LAB_URL` or `--url` is set): same CRUD commands; local by
-  default against `previews/<id>.tsx`, and `new` scaffolds a starter file.
+- Repo `bun run lab` (remote when `UI_LAB_URL` or `--url` is set): reads `meta.dependencies`,
+  `meta.shadcn`, `meta.shadcnTheme`, `meta.css`, and imported `@/components/ui/*` aliases directly
+  from the TSX file (optional `--dep`, `--shadcn`, `--shadcn-theme`, `--css`, and `--attach`
+  overrides still work); local mode writes sidecar metadata to `previews/<id>.lab.json` only when
+  present, and `new` scaffolds a starter file.
 - Add `--json` for machine output (`list`, `get`, `publish`, `new`, `rename`, `rm`, `login`, `logout`,
-  `open`, `upgrade`, `skills list`, `skills get`, `skills install`). Previews cannot import arbitrary
-  packages at runtime.
+  `open`, `upgrade`, `skills list`, `skills get`, `skills install`).
 
 ## Architecture
 
-- `src/lab/` client: gallery, preview page, runtime TSX compiler (`runtime.ts`), API client.
+- `src/lab/` client: gallery, preview page, Libraries drawer (`libraries-drawer.tsx`), runtime TSX
+  compiler (`runtime.ts`), sandboxed ESM iframe runner (`sandbox.ts`), dependency/import helpers
+  (`libraries.ts`), shadcn registry resolver (`shadcn.ts`), and API client.
 - `server/`: preview core validation, MongoDB store (`previews` and `agent_keys` collections in the
   `ui-lab` database), GitHub fallback store (`lab.json` on `lab-data` branch), Clerk auth
   (`auth.ts`), agent keys (`agent-keys.ts`), REST handler (`api.ts`), MCP handler (`mcp.ts`), and
