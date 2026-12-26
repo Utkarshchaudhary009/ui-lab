@@ -235,7 +235,7 @@ describe("import scanning and runtime detection", () => {
           "framer-motion": "12",
         },
       };
-      const example = 'import { Fake } from "fake-pkg"';
+      const example = 'ok;import { Fake } from "fake-pkg";';
       export default () => <pre>{example}</pre>;
     `;
     expect(extractSourceDependencies(source)).toEqual({

@@ -350,6 +350,16 @@ export function buildSandboxHtml(input: SandboxInput): string {
             }
             return parts.join("/");
           };
+          const lowerCompiled = new Map(Object.keys(payload.compiledFiles).map((k) => [k.toLowerCase(), k]));
+          const lowerJson = new Map(Object.keys(payload.jsonFiles).map((k) => [k.toLowerCase(), k]));
+          const lookupVirtual = (key) => {
+            if (Object.hasOwn(payload.compiledFiles, key)) return { kind: "js", key };
+            if (Object.hasOwn(payload.jsonFiles, key)) return { kind: "json", key };
+            const lk = key.toLowerCase();
+            if (lowerCompiled.has(lk)) return { kind: "js", key: lowerCompiled.get(lk) };
+            if (lowerJson.has(lk)) return { kind: "json", key: lowerJson.get(lk) };
+            return null;
+          };
           const resolveVirtual = (fromPath, spec) => {
             let candidate = "";
             if (spec.startsWith("@/") || spec.startsWith("~/")) {
@@ -364,17 +374,15 @@ export function buildSandboxHtml(input: SandboxInput): string {
               ? [candidate, regMatch[1], "components/" + regMatch[1]]
               : [candidate];
             for (const base of candidates) {
-              if (Object.hasOwn(payload.compiledFiles, base)) return { kind: "js", key: base };
-              if (Object.hasOwn(payload.jsonFiles, base)) return { kind: "json", key: base };
+              const direct = lookupVirtual(base);
+              if (direct) return direct;
               for (const ext of exts) {
-                const full = base + ext;
-                if (Object.hasOwn(payload.compiledFiles, full)) return { kind: "js", key: full };
-                if (Object.hasOwn(payload.jsonFiles, full)) return { kind: "json", key: full };
+                const hit = lookupVirtual(base + ext);
+                if (hit) return hit;
               }
               for (const ext of exts) {
-                const full = base + "/index" + ext;
-                if (Object.hasOwn(payload.compiledFiles, full)) return { kind: "js", key: full };
-                if (Object.hasOwn(payload.jsonFiles, full)) return { kind: "json", key: full };
+                const hit = lookupVirtual(base + "/index" + ext);
+                if (hit) return hit;
               }
             }
             return null;

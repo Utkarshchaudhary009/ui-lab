@@ -710,28 +710,35 @@ export function normalizeShadcnList(input: unknown): string[] | undefined {
   return seen.size > 0 ? [...seen] : undefined;
 }
 
-function stripCommentsOutsideStrings(source: string): string {
-  let out = "";
+export function scanImports(source: string): string[] {
+  const found = new Set<string>();
+  const literals: string[] = [];
+  let masked = "";
   let i = 0;
   while (i < source.length) {
     const ch = source[i];
     const next = source[i + 1];
     if (ch === '"' || ch === "'" || ch === "`") {
       const quote = ch;
-      out += ch;
+      let raw = "";
       i += 1;
       while (i < source.length) {
         const inner = source[i];
-        out += inner;
         if (inner === "\\" && i + 1 < source.length) {
-          i += 1;
-          out += source[i];
-        } else if (inner === quote) {
+          raw += source[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        if (inner === quote) {
           i += 1;
           break;
         }
+        raw += inner;
         i += 1;
       }
+      const token = `__LAB_STR_${literals.length}__`;
+      literals.push(raw);
+      masked += quote === "`" ? "``" : `"${token}"`;
       continue;
     }
     if (ch === "/" && next === "/") {
@@ -752,19 +759,14 @@ function stripCommentsOutsideStrings(source: string): string {
       i += 2;
       continue;
     }
-    out += ch;
+    masked += ch;
     i += 1;
   }
-  return out;
-}
-
-export function scanImports(source: string): string[] {
-  const found = new Set<string>();
-  const stripped = stripCommentsOutsideStrings(source);
   const statementPattern =
-    /(?:^|[;\n])[ \t]*(?:import|export)[ \t]+(?!type\b)(?:[^;\n"'`]*?[ \t]+from[ \t]+)?["']([^"']+)["']/g;
-  for (const match of stripped.matchAll(statementPattern)) {
-    const specifier = match[1]?.trim();
+    /(?:^|[;\n])[ \t]*(?:import|export)[ \t]+(?!type\b)(?:[^;\n"'`]*?[ \t]+from[ \t]+)?"__LAB_STR_(\d+)__"/g;
+  for (const match of masked.matchAll(statementPattern)) {
+    const idx = Number(match[1]);
+    const specifier = literals[idx]?.trim();
     if (specifier) {
       found.add(specifier);
     }

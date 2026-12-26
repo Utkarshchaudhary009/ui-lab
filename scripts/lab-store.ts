@@ -357,7 +357,9 @@ export async function publishPreview(
       input.dependencies !== undefined
         ? (normalizeDependencies(input.dependencies) ??
           (nextSourceMeta.dependencies ? null : undefined))
-        : undefined,
+        : nextSourceMeta.dependencies
+          ? undefined
+          : existingSidecar.dependencies,
     files:
       input.files !== undefined
         ? normalizeFiles(input.files)
@@ -365,13 +367,17 @@ export async function publishPreview(
     css:
       input.css !== undefined
         ? (normalizeCss(input.css) ?? (nextSourceMeta.css ? null : undefined))
-        : undefined,
+        : nextSourceMeta.css
+          ? undefined
+          : existingSidecar.css,
     shadcnTheme:
       input.shadcnTheme !== undefined
         ? input.shadcnTheme === false && nextSourceMeta.shadcnTheme
           ? false
           : normalizeShadcnTheme(input.shadcnTheme)
-        : undefined,
+        : nextSourceMeta.shadcnTheme !== undefined
+          ? undefined
+          : existingSidecar.shadcnTheme,
   };
   let nextSource = source;
   if (input.title !== undefined) {
@@ -511,17 +517,9 @@ export async function renamePreview(
       source: updated,
     });
   }
+  const existingSidecar = await readSidecar(id, dir);
   const { id: nextId } = await writeNewPreview(base, dir, () => updated);
-  await writeSidecar(
-    nextId,
-    {
-      dependencies: record.dependencies,
-      files: record.files,
-      css: record.css,
-      shadcnTheme: record.shadcnTheme,
-    },
-    dir,
-  );
+  await writeSidecar(nextId, existingSidecar, dir);
   await unlink(oldPath);
   await unlink(previewSidecarPath(id, dir)).catch(() => undefined);
   return toSummary(await readRecord(nextId, dir));

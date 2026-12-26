@@ -287,8 +287,9 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
         }
         const inputDeps = normalizeDependencies(args.dependencies);
         const inputFiles = normalizeFiles(args.files);
+        const sourceDeps = extractSourceMeta(args.source).dependencies;
         let mergedDeps: PreviewDependencies | undefined =
-          inputDeps ?? existingDeps;
+          inputDeps ?? sourceDeps ?? existingDeps;
         let mergedFiles: PreviewFiles | undefined = inputFiles ?? existingFiles;
         let shadcnTheme = args.shadcnTheme;
         const cleanTargets = collectShadcnTargets(

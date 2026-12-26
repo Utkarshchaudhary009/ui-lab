@@ -2,6 +2,8 @@ import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { isBlockedIp, LabError } from "../src/lab/core.js";
 
+const MAX_REGISTRY_RESPONSE_BYTES = 1_000_000;
+
 export async function pinnedRegistryFetch(
   input: string | URL | Request,
   init?: RequestInit,
@@ -60,8 +62,23 @@ export async function pinnedRegistryFetch(
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        let totalBytes = 0;
+        let aborted = false;
+        res.on("data", (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_REGISTRY_RESPONSE_BYTES) {
+            aborted = true;
+            req.destroy(
+              new LabError("Registry response exceeded maximum size", 502),
+            );
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on("end", () => {
+          if (aborted) {
+            return;
+          }
           const responseHeaders = new Headers();
           for (const [key, value] of Object.entries(res.headers)) {
             if (Array.isArray(value)) {
@@ -74,7 +91,10 @@ export async function pinnedRegistryFetch(
           }
           const status = res.statusCode ?? 502;
           const body =
-            status === 204 || status === 304 || (status >= 300 && status < 400)
+            status === 204 ||
+            status === 205 ||
+            status === 304 ||
+            (status >= 300 && status < 400)
               ? null
               : Buffer.concat(chunks);
           resolve(
