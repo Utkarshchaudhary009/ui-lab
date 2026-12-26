@@ -24,6 +24,7 @@ pub struct Parsed {
     pub positional: Vec<str>
     pub json: bool = false
     pub mine: bool = false
+    pub full: bool = false
     pub help: bool = false
     pub version: bool = false
     pub tags: Option<str> = Option.None
@@ -34,6 +35,7 @@ pub struct Parsed {
     pub id: Option<str> = Option.None
     pub title: Option<str> = Option.None
     pub description: Option<str> = Option.None
+    pub dir: Option<str> = Option.None
     pub url: Option<str> = Option.None
     pub token: Option<str> = Option.None
 }
@@ -53,6 +55,9 @@ Usage:
   uilab open <id> [--json]     Print the preview URL
   uilab upgrade                Update uilab in place
   uilab version                Print the version
+  uilab skills list            List agent guides
+  uilab skills get <name>      Print an agent guide (start with core)
+  uilab skills install         Write the agent discovery skill file
 
 List options:
   --search <text>              Filter by title, description, or tags
@@ -66,6 +71,10 @@ Publish options:
   --description <text>
   --tags <a,b>
   --file <path>                Alternative to the positional file
+
+Skills options:
+  --full                       Include the full command reference in skills get
+  --dir <dir>                  Skills root for skills install (default ~/.config/opencode/skills)
 
 Global options:
   --url <url>                  Override the lab URL
@@ -89,6 +98,7 @@ Examples:
   uilab get pricing-card
   uilab rename pricing-card \"New title\"
   uilab rm pricing-card
+  uilab skills get core --full
 
 A preview file default-exports a React component and may export meta with
 title, description, and tags. Previews can import react and lucide-react.
@@ -98,7 +108,7 @@ Default lab: https://ui-lab-psi.vercel.app
 
 priv fn is_value_flag(name: str) -> bool {
     match name {
-        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "url" | "token" => true,
+        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "dir" | "url" | "token" => true,
         _ => false,
     }
 }
@@ -128,6 +138,9 @@ priv fn assign_value(mut parsed: Parsed, name: str, value: str) fails { uilab.er
         },
         "description" => {
             parsed.description = Option.Some(value.clone())
+        },
+        "dir" => {
+            parsed.dir = Option.Some(value.clone())
         },
         "url" => {
             parsed.url = Option.Some(value.clone())
@@ -160,6 +173,10 @@ priv fn parse_args(args: Vec<str>) -> Parsed fails { uilab.error.CliError } {
         }
         if arg == "--mine" {
             parsed.mine = true
+            continue
+        }
+        if arg == "--full" {
+            parsed.full = true
             continue
         }
         if arg == "--help" || arg == "-h" {
@@ -447,6 +464,62 @@ priv fn command_upgrade(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys
     }
 }
 
+priv fn command_skills(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { uilab.error.CliError } {
+    let sub: str = if rest.len() > 0u64 {
+        rest[0u64].trim().clone()
+    } else {
+        "list"
+    }
+    match sub {
+        "list" => {
+            let guides: Vec<uilab.skills.GuideInfo> = uilab.skills.catalog()
+            if parsed.json {
+                out("${pretty_json(guides)}\n")?
+            } else {
+                let content: str = ""
+                for guide in guides {
+                    content.push("${uilab.text.pad_right(guide.name, 16u64)} ${guide.description}\n")
+                }
+                content.push("Run 'uilab skills get core' for the start-here guide.\n")
+                out(content)?
+            }
+        },
+        "get" => {
+            if rest.len() < 2u64 {
+                fail uilab.error.usage("Missing skill name. Usage: uilab skills get <name> [--full]")
+            }
+            let name: str = rest[1u64].trim().clone()
+            if name.len() == 0u64 {
+                fail uilab.error.usage("Missing skill name. Usage: uilab skills get <name> [--full]")
+            }
+            match uilab.skills.get(name, parsed.full) {
+                .Some(content) => {
+                    if parsed.json {
+                        let doc = uilab.skills.SkillDocument {
+                            name: name.clone(),
+                            full: parsed.full,
+                            content: content,
+                        }
+                        out("${pretty_json(doc)}\n")?
+                    } else {
+                        out(uilab.text.ensure_newline(content))?
+                    }
+                },
+                .None => fail uilab.error.usage("Unknown skill: ${name}\nRun 'uilab skills list' to see available guides."),
+            }
+        },
+        "install" => {
+            let result: uilab.skills.InstallResult = uilab.skills.install(parsed.dir)?
+            if parsed.json {
+                out("${pretty_json(result)}\n")?
+            } else {
+                out("Installed ${result.path}\n")?
+            }
+        },
+        _ => fail uilab.error.usage("Unknown skills command: ${sub}\nRun 'uilab skills list' to see available guides."),
+    }
+}
+
 pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } {
     let parsed: Parsed = try {
         parse_args(argv)?
@@ -495,6 +568,7 @@ priv fn dispatch(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         "rm" | "delete" => command_rm(parsed, rest)?,
         "open" => command_open(parsed, rest)?,
         "upgrade" => command_upgrade(parsed)?,
+        "skills" | "skill" => command_skills(parsed, rest)?,
         _ => fail uilab.error.usage("Unknown command: ${command}\nRun 'uilab help' for usage."),
     }
 }
@@ -681,5 +755,81 @@ test "rm rejects extra positional arguments" {
         assert run(["rm", "hero", "extra"]) == 2u8
         assert std.sys.Stdio.CaptureControl.stderr_text()? == "Usage: uilab rm <id>\n"
         assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "skills list prints guides and json" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "list"]) == 0u8
+        let listed: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert listed.contains("core")
+        assert listed.contains("authoring")
+        assert listed.contains("troubleshooting")
+        assert listed.contains("Run 'uilab skills get core'")
+        assert http.ClientStubCtrl.request_count() == 0u64
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skill", "list", "--json"]) == 0u8
+        let json: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert json.contains("\"name\": \"core\"")
+        assert json.contains("\"description\":")
+    }
+}
+
+test "skills get prints core, full reference, and json" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "get", "core"]) == 0u8
+        let core: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert core.starts_with("# UI Lab CLI guide\n")
+        assert core.contains("uilab publish")
+        assert !core.contains("Full command reference")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "get", "core", "--full"]) == 0u8
+        let full: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert full.contains("Full command reference")
+        assert full.contains("skills install")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "get", "authoring", "--json"]) == 0u8
+        let json: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert json.contains("\"name\": \"authoring\"")
+        assert json.contains("\"full\": false")
+        assert json.contains("\"content\":")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "get", "troubleshooting"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()?.contains("UI Lab CLI troubleshooting")
+    }
+}
+
+test "skills usage errors exit with code 2" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["skills", "get"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Missing skill name")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["skills", "get", "nope"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Unknown skill: nope")
+        std.sys.Stdio.CaptureControl.clear_stderr()
+        assert run(["skills", "bogus"]) == 2u8
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Unknown skills command: bogus")
+    }
+}
+
+test "skills install writes the discovery stub" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "install", "--dir", "/tmp/skills"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "Installed /tmp/skills/ui-lab/SKILL.md\n"
+        let content: str = std.sys.Fs.read_text("/tmp/skills/ui-lab/SKILL.md")?
+        assert content.contains("name: ui-lab")
+        assert content.contains("uilab skills get core")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["skills", "install", "--json"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "{\n  \"path\": \"/home/tester/.config/opencode/skills/ui-lab/SKILL.md\"\n}\n"
+        assert std.sys.Fs.exists("/home/tester/.config/opencode/skills/ui-lab/SKILL.md")? == true
     }
 }

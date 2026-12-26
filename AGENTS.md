@@ -26,9 +26,12 @@ A preview is one TSX source with a default-exported React component and optional
 - Standalone `uilab` (Blood source in `cli/`, released by `.github/workflows/cli.yml` to the latest
   GitHub Release, installed by `public/install.sh`): `login <token>`, `logout`,
   `list [--search text] [--tag a,b] [--mine]`, `get <id>`, `publish <file> [--id id]`, `new <title>`,
-  `rename <id> <title>`, `rm <id>`, `open <id>`, `upgrade`, `version`, `help`. Defaults to the hosted
+  `rename <id> <title>`, `rm <id>`, `open <id>`, `upgrade`, `version`, `help`, `skills list`,
+  `skills get <name> [--full]`, `skills install [--dir dir]`. Defaults to the hosted
   lab and saves the token in `~/.config/ui-lab/uilab.config.json` (mode `0600`), or
   `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute.
+  Agent guides (`.opencode/skills/ui-lab/SKILL.md` discovery stub; content served by
+  `cli/src/skills.blood`) cover core workflows, preview authoring, and troubleshooting.
 - Repo `bun run lab` (remote when `UI_LAB_URL` or `--url` is set): same CRUD commands; local by
   default against `previews/<id>.tsx`, and `new` scaffolds a starter file.
 - Add `--json` for machine output (`list`, `get`, `publish`, `new`, `rename`, `rm`, `login`, `logout`,

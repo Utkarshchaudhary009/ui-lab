@@ -46,6 +46,21 @@ override the saved defaults; the saved config lives at `~/.config/ui-lab/uilab.c
 built for Linux x64, Linux arm64, and macOS arm64 from `cli/` and published as the latest GitHub
 Release.
 
+### Agent skill
+
+The CLI serves its own agent guides so they always match the installed binary:
+
+```bash
+uilab skills list                 # core, authoring, troubleshooting
+uilab skills get core             # start-here workflows and commands
+uilab skills get core --full      # full command, option, JSON, and limit reference
+uilab skills install              # write the discovery SKILL.md for agents
+```
+
+`uilab skills install` writes `~/.config/opencode/skills/ui-lab/SKILL.md`; pass `--dir <skills-root>`
+to target another agent's skills directory or a project's `.opencode/skills`. The repository keeps a
+copy at `.opencode/skills/ui-lab/SKILL.md`.
+
 ## Create a preview
 
 One file per preview in `previews/<id>.tsx`. Default-export a React component; optionally export
