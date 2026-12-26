@@ -277,7 +277,7 @@ Precedence: flags > environment (`UI_LAB_URL`, `UI_LAB_TOKEN`) > saved config > 
 - Config file: `$XDG_CONFIG_HOME/ui-lab/uilab.config.json` when `XDG_CONFIG_HOME` is absolute, else `~/.config/ui-lab/uilab.config.json`; created with mode `0600`.
 - Config JSON: `{ "token"?: "uilab_...", "url"?: "https://..." }`.
 - `UI_LAB_TOKEN`, `UI_LAB_URL` override saved values; flags override both.
-- `HOME` must be set for `login`/`logout`/`skills install` defaults; pass explicit flags when running without a home directory.
+- `login`/`logout` require `HOME` or an absolute `XDG_CONFIG_HOME`; `skills install` also accepts `--dir` when neither is set.
 - The hosted lab is `https://ui-lab-psi.vercel.app` by default.
 "#;
 
@@ -380,7 +380,7 @@ Find the exact error text in the table, apply the fix, then verify with `uilab l
 | `Preview not found: <id>` (exit 1) | Wrong id, or preview was deleted | Find the id with `uilab list --search <text> --json` (add `--mine` for your previews). `publish --id <missing-id>` creates it; `get`, `rename`, `rm`, and `open` require an existing id. |
 | Login prints `Logged in to ...` but commands fail as unauthenticated | `UI_LAB_TOKEN` or `--token` overrides the saved config | Unset or override the environment variable/flag, or log in to the lab named by `UI_LAB_URL`. |
 | `Could not parse config file.` (exit 1) | Corrupt `~/.config/ui-lab/uilab.config.json` | Run `uilab logout` to remove it, or repair the JSON, then `uilab login <token>` again. |
-| `HOME is not set; cannot locate the config file.` or `HOME is not set; pass --dir to choose a skills directory.` | `XDG_CONFIG_HOME` is set and absolute, so config and the default skills root use it instead of `HOME` | Set `HOME`, or for skills install pass `--dir <dir>`. When `XDG_CONFIG_HOME` is absolute, it overrides `HOME`. For ephemeral runs use `UI_LAB_TOKEN`/`--token` instead of `login`. |
+| `HOME is not set; cannot locate the config file.` or `HOME is not set; pass --dir to choose a skills directory.` | Neither `HOME` nor an absolute `XDG_CONFIG_HOME` is set | Set `HOME` or an absolute `XDG_CONFIG_HOME`; for skills install pass `--dir <dir>`. For ephemeral runs use `UI_LAB_TOKEN`/`--token` instead of `login`. |
 
 ## Usage and input errors (exit 2)
 
@@ -488,14 +488,17 @@ pub fn default_root() -> Option<str> needs { std.sys.Env } {
 pub fn install(dir_flag: Option<str>) -> InstallResult needs { std.sys.Env, std.sys.Fs } fails { uilab.error.CliError } {
     let root: str = match dir_flag {
         .Some(raw) => {
-            if raw.trim().len() == 0u64 {
+            let trimmed: str = raw.trim()
+            if trimmed.len() == 0u64 {
                 fail uilab.error.usage("--dir needs a non-empty directory")
             }
-            let stripped: str = uilab.text.strip_trailing_slashes(raw)
+            let stripped: str = uilab.text.strip_trailing_slashes(trimmed)
             if stripped.len() > 0u64 {
                 stripped
-            } else {
+            } else if trimmed == "/" {
                 "/"
+            } else {
+                fail uilab.error.usage("--dir needs a non-empty directory")
             }
         },
         .None => match default_root() {
