@@ -350,14 +350,24 @@ export function buildSandboxHtml(input: SandboxInput): string {
             }
             return parts.join("/");
           };
-          const lowerCompiled = new Map(Object.keys(payload.compiledFiles).map((k) => [k.toLowerCase(), k]));
-          const lowerJson = new Map(Object.keys(payload.jsonFiles).map((k) => [k.toLowerCase(), k]));
+          const buildUniqueLowerIndex = (obj) => {
+            const index = new Map();
+            for (const k of Object.keys(obj)) {
+              const lk = k.toLowerCase();
+              index.set(lk, index.has(lk) ? null : k);
+            }
+            return index;
+          };
+          const lowerCompiled = buildUniqueLowerIndex(payload.compiledFiles);
+          const lowerJson = buildUniqueLowerIndex(payload.jsonFiles);
           const lookupVirtual = (key) => {
             if (Object.hasOwn(payload.compiledFiles, key)) return { kind: "js", key };
             if (Object.hasOwn(payload.jsonFiles, key)) return { kind: "json", key };
             const lk = key.toLowerCase();
-            if (lowerCompiled.has(lk)) return { kind: "js", key: lowerCompiled.get(lk) };
-            if (lowerJson.has(lk)) return { kind: "json", key: lowerJson.get(lk) };
+            const c = lowerCompiled.get(lk);
+            if (c) return { kind: "js", key: c };
+            const j = lowerJson.get(lk);
+            if (j) return { kind: "json", key: j };
             return null;
           };
           const resolveVirtual = (fromPath, spec) => {

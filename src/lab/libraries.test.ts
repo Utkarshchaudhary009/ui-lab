@@ -243,5 +243,6 @@ describe("import scanning and runtime detection", () => {
       recharts: "^2.15.0",
     });
     expect(scanImports(source)).toEqual([]);
+    expect(scanImports('import x from "pkg\\u002fsub";')).toEqual(["pkg/sub"]);
   });
 });

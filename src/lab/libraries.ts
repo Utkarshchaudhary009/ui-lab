@@ -725,7 +725,7 @@ export function scanImports(source: string): string[] {
       while (i < source.length) {
         const inner = source[i];
         if (inner === "\\" && i + 1 < source.length) {
-          raw += source[i + 1] ?? "";
+          raw += inner + (source[i + 1] ?? "");
           i += 2;
           continue;
         }
@@ -736,8 +736,18 @@ export function scanImports(source: string): string[] {
         raw += inner;
         i += 1;
       }
+      let decoded = raw;
+      if (quote === '"' || quote === "'") {
+        try {
+          decoded = JSON.parse(
+            `"${raw.replace(/\\'/g, "'").replace(/"/g, '\\"')}"`,
+          ) as string;
+        } catch {
+          decoded = raw;
+        }
+      }
       const token = `__LAB_STR_${literals.length}__`;
-      literals.push(raw);
+      literals.push(decoded);
       masked += quote === "`" ? "``" : `"${token}"`;
       continue;
     }
