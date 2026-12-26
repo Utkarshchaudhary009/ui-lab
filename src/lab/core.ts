@@ -60,6 +60,7 @@ export type PreviewSummary = {
   updatedAt?: string;
   ownerId?: string;
   dependencies?: PreviewDependencies;
+  libraryCount?: number;
   fileCount?: number;
   shadcnTheme?: boolean;
 };
@@ -297,6 +298,10 @@ export function toSummary(record: PreviewRecord): PreviewSummary {
   }
   if (record.dependencies && Object.keys(record.dependencies).length > 0) {
     summary.dependencies = record.dependencies;
+  }
+  const libraryCount = Object.keys(resolvedPackageMap(record)).length;
+  if (libraryCount > 0) {
+    summary.libraryCount = libraryCount;
   }
   const fileCount = record.files ? Object.keys(record.files).length : 0;
   if (fileCount > 0) {

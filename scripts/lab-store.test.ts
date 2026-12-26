@@ -274,5 +274,30 @@ describe("preview store CRUD", () => {
     expect(published.dependencies).toEqual({ "framer-motion": "12" });
     expect(published.shadcnTheme).toBe(true);
     expect(published.css).toBe(":root { --radius: 1rem; }");
+
+    const updated = await updatePreview(
+      published.id,
+      {
+        source: `
+          export const meta = {
+            title: "Self Contained",
+            dependencies: { recharts: "2.15.0" },
+          };
+          export default () => <div />;
+        `,
+      },
+      dir,
+    );
+    expect(updated.dependencies).toEqual({ recharts: "2.15.0" });
+    expect(updated.shadcnTheme).toBeUndefined();
+
+    const cleared = await updatePreview(
+      published.id,
+      { dependencies: {}, css: "", shadcnTheme: false },
+      dir,
+    );
+    expect(cleared.dependencies).toBeUndefined();
+    expect(cleared.css).toBeUndefined();
+    expect(cleared.shadcnTheme).toBeUndefined();
   });
 });

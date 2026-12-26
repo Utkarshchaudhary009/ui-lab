@@ -1310,7 +1310,7 @@ export default function Preview() {
             <Badge variant="secondary">shadcn/ui</Badge>
           </div>
           <CardDescription>
-            Edit previews/${id}.tsx or add more components in Libraries.
+            Edit this preview or add more components in Libraries.
           </CardDescription>
         </CardHeader>
         <CardContent className="text-sm text-muted-foreground">

@@ -87,9 +87,9 @@ export function previewSidecarPath(
 }
 
 type SidecarData = {
-  dependencies?: PreviewDependencies;
+  dependencies?: PreviewDependencies | null;
   files?: PreviewFiles;
-  css?: string;
+  css?: string | null;
   shadcnTheme?: boolean;
 };
 
@@ -100,12 +100,24 @@ async function readSidecar(
   try {
     const raw = await readFile(previewSidecarPath(id, dir), "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return {
-      dependencies: normalizeDependencies(parsed.dependencies),
-      files: normalizeFiles(parsed.files),
-      css: normalizeCss(parsed.css),
-      shadcnTheme: normalizeShadcnTheme(parsed.shadcnTheme),
-    };
+    const sidecar: SidecarData = {};
+    if (Object.hasOwn(parsed, "dependencies")) {
+      sidecar.dependencies =
+        parsed.dependencies === null
+          ? null
+          : (normalizeDependencies(parsed.dependencies) ?? null);
+    }
+    if (parsed.files !== undefined) {
+      sidecar.files = normalizeFiles(parsed.files);
+    }
+    if (Object.hasOwn(parsed, "css")) {
+      sidecar.css =
+        parsed.css === null ? null : (normalizeCss(parsed.css) ?? null);
+    }
+    if (typeof parsed.shadcnTheme === "boolean") {
+      sidecar.shadcnTheme = parsed.shadcnTheme;
+    }
+    return sidecar;
   } catch {
     return {};
   }
@@ -118,17 +130,21 @@ async function writeSidecar(
 ): Promise<void> {
   const file = previewSidecarPath(id, dir);
   const payload: SidecarData = {};
-  if (data.dependencies && Object.keys(data.dependencies).length > 0) {
+  if (data.dependencies === null) {
+    payload.dependencies = null;
+  } else if (data.dependencies && Object.keys(data.dependencies).length > 0) {
     payload.dependencies = data.dependencies;
   }
   if (data.files && Object.keys(data.files).length > 0) {
     payload.files = data.files;
   }
-  if (data.css) {
+  if (data.css === null) {
+    payload.css = null;
+  } else if (data.css) {
     payload.css = data.css;
   }
-  if (data.shadcnTheme) {
-    payload.shadcnTheme = true;
+  if (typeof data.shadcnTheme === "boolean") {
+    payload.shadcnTheme = data.shadcnTheme;
   }
   if (Object.keys(payload).length === 0) {
     await unlink(file).catch(() => undefined);
@@ -162,21 +178,29 @@ async function readRecord(
   if (meta.description) {
     record.description = meta.description;
   }
-  const mergedDeps = {
-    ...(sourceMeta.dependencies ?? {}),
-    ...(sidecar.dependencies ?? {}),
-  };
-  if (Object.keys(mergedDeps).length > 0) {
-    record.dependencies = mergedDeps;
+  if (sidecar.dependencies !== null) {
+    const mergedDeps = {
+      ...(sourceMeta.dependencies ?? {}),
+      ...(sidecar.dependencies ?? {}),
+    };
+    if (Object.keys(mergedDeps).length > 0) {
+      record.dependencies = mergedDeps;
+    }
   }
   if (sidecar.files) {
     record.files = sidecar.files;
   }
-  const css = sidecar.css ?? sourceMeta.css;
-  if (css) {
-    record.css = css;
+  if (sidecar.css !== null) {
+    const css = sidecar.css ?? sourceMeta.css;
+    if (css) {
+      record.css = css;
+    }
   }
-  if (sidecar.shadcnTheme ?? sourceMeta.shadcnTheme) {
+  const shadcnTheme =
+    sidecar.shadcnTheme !== undefined
+      ? sidecar.shadcnTheme
+      : sourceMeta.shadcnTheme;
+  if (shadcnTheme) {
     record.shadcnTheme = true;
   }
   return record;
@@ -327,21 +351,27 @@ export async function publishPreview(
     exists = false;
   }
   const existingSidecar = exists ? await readSidecar(currentId, dir) : {};
+  const nextSourceMeta = extractSourceMeta(source);
   const nextSidecar: SidecarData = {
     dependencies:
       input.dependencies !== undefined
-        ? normalizeDependencies(input.dependencies)
-        : existingSidecar.dependencies,
+        ? (normalizeDependencies(input.dependencies) ??
+          (nextSourceMeta.dependencies ? null : undefined))
+        : undefined,
     files:
       input.files !== undefined
         ? normalizeFiles(input.files)
         : existingSidecar.files,
     css:
-      input.css !== undefined ? normalizeCss(input.css) : existingSidecar.css,
+      input.css !== undefined
+        ? (normalizeCss(input.css) ?? (nextSourceMeta.css ? null : undefined))
+        : undefined,
     shadcnTheme:
       input.shadcnTheme !== undefined
-        ? normalizeShadcnTheme(input.shadcnTheme)
-        : existingSidecar.shadcnTheme,
+        ? input.shadcnTheme === false && nextSourceMeta.shadcnTheme
+          ? false
+          : normalizeShadcnTheme(input.shadcnTheme)
+        : undefined,
   };
   let nextSource = source;
   if (input.title !== undefined) {
@@ -411,18 +441,35 @@ export async function updatePreview(
   if (input.tags !== undefined) {
     normalizeTags(input.tags);
   }
+  const existingSidecar = await readSidecar(id, dir);
+  const nextSourceMeta = extractSourceMeta(nextSource);
+  const hasSource = input.source !== undefined;
   const nextSidecar: SidecarData = {
     dependencies:
       input.dependencies !== undefined
-        ? normalizeDependencies(input.dependencies)
-        : existing.dependencies,
+        ? (normalizeDependencies(input.dependencies) ??
+          (nextSourceMeta.dependencies ? null : undefined))
+        : hasSource
+          ? undefined
+          : existingSidecar.dependencies,
     files:
-      input.files !== undefined ? normalizeFiles(input.files) : existing.files,
-    css: input.css !== undefined ? normalizeCss(input.css) : existing.css,
+      input.files !== undefined
+        ? normalizeFiles(input.files)
+        : existingSidecar.files,
+    css:
+      input.css !== undefined
+        ? (normalizeCss(input.css) ?? (nextSourceMeta.css ? null : undefined))
+        : hasSource
+          ? undefined
+          : existingSidecar.css,
     shadcnTheme:
       input.shadcnTheme !== undefined
-        ? normalizeShadcnTheme(input.shadcnTheme)
-        : existing.shadcnTheme,
+        ? input.shadcnTheme === false && nextSourceMeta.shadcnTheme
+          ? false
+          : normalizeShadcnTheme(input.shadcnTheme)
+        : hasSource
+          ? undefined
+          : existingSidecar.shadcnTheme,
   };
   await writeFile(previewPath(id, dir), nextSource, "utf8");
   await writeSidecar(id, nextSidecar, dir);

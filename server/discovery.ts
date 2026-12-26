@@ -434,6 +434,7 @@ export function openApiDocument(origin: string) {
               type: "object",
               additionalProperties: { type: "string" },
             },
+            libraryCount: { type: "integer" },
             fileCount: { type: "integer" },
             shadcnTheme: { type: "boolean" },
             updatedAt: { type: "string", format: "date-time" },
