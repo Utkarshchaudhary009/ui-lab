@@ -282,6 +282,13 @@ describe("preview store CRUD", () => {
       },
       dir,
     );
+    await updatePreview(
+      "card",
+      {
+        source: `export const meta = { title: "Card", tags: [] };\nexport default () => <img src="/api/lab/previews/card/assets/${asset.id}" />;`,
+      },
+      dir,
+    );
     expect((await listAssets("card", dir)).map((item) => item.id)).toEqual([
       asset.id,
     ]);
@@ -290,6 +297,12 @@ describe("preview store CRUD", () => {
 
     const renamed = await renamePreview("card", "Hero Card", dir);
     expect(renamed.id).toBe("hero-card");
+    expect((await getPreview("hero-card", dir)).source).toContain(
+      `/api/lab/previews/hero-card/assets/${asset.id}`,
+    );
+    expect((await getPreview("hero-card", dir)).source).not.toContain(
+      `/api/lab/previews/card/assets/${asset.id}`,
+    );
     expect((await listAssets("card", dir)).length).toBe(0);
     expect((await listAssets("hero-card", dir)).length).toBe(1);
 

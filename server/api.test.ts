@@ -857,6 +857,32 @@ describe("handleLabApi", () => {
     );
     expect(getHtmlRes.headers?.["Content-Disposition"]).toContain("attachment");
 
+    const unicodeRes = await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/previews/hero/assets"),
+      {
+        filename: "写真-🚀.png",
+        dataBase64: Buffer.from(pngBytes).toString("base64"),
+      },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(unicodeRes.status).toBe(201);
+    const unicodeAsset = (unicodeRes.body as { asset: { id: string } }).asset;
+    const getUnicodeRes = await handleLabApi(
+      "GET",
+      new URL(
+        `https://lab.example/api/lab/previews/hero/assets/${unicodeAsset.id}`,
+      ),
+      undefined,
+      undefined,
+      { store, assetStore, origin: "https://lab.example" },
+    );
+    const disposition = getUnicodeRes.headers?.["Content-Disposition"] ?? "";
+    expect(disposition).toMatch(/^[\x20-\x7E]+$/);
+    expect(disposition).toContain("filename*=UTF-8''");
+    expect(disposition).toContain(encodeURIComponent("写真-🚀.png"));
+
     const delAssetRes = await handleLabApi(
       "DELETE",
       new URL(
@@ -867,7 +893,7 @@ describe("handleLabApi", () => {
       { store, assetStore, authenticate: authA, origin: "https://lab.example" },
     );
     expect(delAssetRes.status).toBe(200);
-    expect((await assetStore.list("hero")).length).toBe(1);
+    expect((await assetStore.list("hero")).length).toBe(2);
 
     const delPreviewRes = await handleLabApi(
       "DELETE",
@@ -879,7 +905,7 @@ describe("handleLabApi", () => {
     expect(delPreviewRes.status).toBe(200);
     expect(
       (delPreviewRes.body as { deletedAssets: number }).deletedAssets,
-    ).toBe(1);
+    ).toBe(2);
     expect(await assetStore.list("hero")).toEqual([]);
 
     await handleLabApi(

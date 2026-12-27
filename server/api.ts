@@ -189,19 +189,28 @@ function decodeBase64Bytes(raw: unknown): Uint8Array {
   return new Uint8Array(Buffer.from(stripped, "base64"));
 }
 
+function encodeRfc5987(value: string): string {
+  return encodeURIComponent(value).replace(
+    /['()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 function contentDispositionFor(
   asset: PreviewAsset,
   forceDownload: boolean,
 ): string {
-  const safeName = normalizeAssetFilename(asset.filename).replace(
-    /["\\]/g,
-    "_",
-  );
+  const normalized = normalizeAssetFilename(asset.filename);
+  const asciiName =
+    normalized.replace(/[^\x20-\x7E]|["\\]/g, "_").trim() || "download";
   const mode =
     forceDownload || !isInlineSafeContentType(asset.contentType)
       ? "attachment"
       : "inline";
-  return `${mode}; filename="${safeName}"`;
+  if (asciiName === normalized) {
+    return `${mode}; filename="${asciiName}"`;
+  }
+  return `${mode}; filename="${asciiName}"; filename*=UTF-8''${encodeRfc5987(normalized)}`;
 }
 
 function assetResponseHeaders(

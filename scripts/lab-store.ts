@@ -701,7 +701,13 @@ export async function renamePreview(
     return toSummary(await readRecord(id, dir));
   }
   const oldState = await readLocalState(id, dir);
-  const { id: nextId } = await writeNewPreview(base, dir, () => updated);
+  const oldAssetPrefix = `/api/lab/previews/${id}/assets/`;
+  const { id: nextId } = await writeNewPreview(base, dir, (candidate) =>
+    updated.replaceAll(
+      oldAssetPrefix,
+      `/api/lab/previews/${candidate}/assets/`,
+    ),
+  );
   await unlink(oldPath);
   await removeLocalState(id, dir);
   await moveAssets(id, nextId, dir);
