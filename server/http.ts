@@ -135,6 +135,14 @@ export async function serveLabRequest(
   }
   const origin = originFromRequest(req);
   const url = new URL(req.url ?? "/", origin);
+  const labPathOverride = url.searchParams.get("__lab_path");
+  if (
+    labPathOverride?.startsWith("/api/lab/") &&
+    !labPathOverride.includes("..")
+  ) {
+    url.pathname = labPathOverride;
+    url.searchParams.delete("__lab_path");
+  }
   if (discoveryKindForPath(url.pathname)) {
     await serveDiscoveryRequest(req, res);
     return;
