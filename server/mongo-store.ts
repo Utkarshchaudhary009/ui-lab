@@ -191,7 +191,10 @@ export function createMongoStore(config: MongoStoreConfig): PreviewStore {
     return withBaselineRevision(record, revisions);
   }
 
-  async function saveRevision(revision: PreviewRevision): Promise<void> {
+  async function saveRevision(
+    revision: PreviewRevision,
+    options: { ignoreExisting?: boolean } = {},
+  ): Promise<void> {
     const doc: RevisionDoc = {
       ...revision,
       _id: revisionDocId(revision.previewId, revision.version),
@@ -199,9 +202,10 @@ export function createMongoStore(config: MongoStoreConfig): PreviewStore {
     try {
       await revisionsCollection.insertOne(doc);
     } catch (error) {
-      if (!isDuplicateKeyError(error)) {
-        throw error;
+      if (options.ignoreExisting && isDuplicateKeyError(error)) {
+        return;
       }
+      throw error;
     }
     const existing = await revisionsCollection
       .find({ previewId: revision.previewId })
@@ -237,43 +241,50 @@ export function createMongoStore(config: MongoStoreConfig): PreviewStore {
     input: Parameters<PreviewStore["update"]>[1],
   ): Promise<PreviewRecord> {
     validateId(id);
-    try {
-      const doc = await collection.findOne({ _id: id });
-      if (!doc) {
-        throw new LabError(`Preview not found: ${id}`, 404);
-      }
-      const existing = stripDoc(doc);
-      const { record, revision } = updateRecordWithRevision(
-        existing,
-        input,
-        new Date().toISOString(),
-      );
-      if (revision) {
-        const storedRevs = await revisionsCollection
-          .find({ previewId: id })
-          .toArray();
-        if (storedRevs.length === 0) {
-          await saveRevision(
-            buildRevision(existing, existing.version ?? 1, {
-              message: "Initial version",
-              createdAt: existing.updatedAt || existing.createdAt,
-              authorId: existing.ownerId,
-            }),
-          );
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        const doc = await collection.findOne({ _id: id });
+        if (!doc) {
+          throw new LabError(`Preview not found: ${id}`, 404);
         }
-        await saveRevision(revision);
+        const existing = stripDoc(doc);
+        const { record, revision } = updateRecordWithRevision(
+          existing,
+          input,
+          new Date().toISOString(),
+        );
+        if (revision) {
+          const storedRevs = await revisionsCollection
+            .find({ previewId: id })
+            .toArray();
+          if (storedRevs.length === 0) {
+            await saveRevision(
+              buildRevision(existing, existing.version ?? 1, {
+                message: "Initial version",
+                createdAt: existing.updatedAt || existing.createdAt,
+                authorId: existing.ownerId,
+              }),
+              { ignoreExisting: true },
+            );
+          }
+          await saveRevision(revision);
+        }
+        const result = await collection.replaceOne(
+          { _id: id },
+          { ...record, _id: id },
+        );
+        if (result.matchedCount === 0) {
+          throw new LabError(`Preview not found: ${id}`, 404);
+        }
+        return record;
+      } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          continue;
+        }
+        throw storeError(error);
       }
-      const result = await collection.replaceOne(
-        { _id: id },
-        { ...record, _id: id },
-      );
-      if (result.matchedCount === 0) {
-        throw new LabError(`Preview not found: ${id}`, 404);
-      }
-      return record;
-    } catch (error) {
-      throw storeError(error);
     }
+    throw new LabError("Preview was updated concurrently; try again", 409);
   }
 
   return {

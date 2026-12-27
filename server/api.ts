@@ -4,7 +4,7 @@ import {
   type PreviewSummary,
   validateId,
 } from "../src/lab/core.js";
-import { unifiedDiff } from "../src/lab/diff.js";
+import { diffRevisions } from "../src/lab/diff.js";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter.js";
 import type { Authenticate, AuthUser } from "./auth.js";
 import type { CreateInput, PreviewStore, UpdateInput } from "./github-store.js";
@@ -327,10 +327,7 @@ export async function handleLabApi(
         };
       }
       const fromRev = await deps.store.getRevision(id, fromParam || "HEAD~1");
-      const diff = unifiedDiff(fromRev.source, toRev.source, {
-        fromLabel: `${id}@v${fromRev.version} (${fromRev.rev})`,
-        toLabel: `${id}@v${toRev.version} (${toRev.rev})`,
-      });
+      const diff = diffRevisions(id, fromRev, toRev);
       return {
         status: 200,
         body: {

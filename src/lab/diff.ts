@@ -201,3 +201,48 @@ export function unifiedDiff(
   }
   return `${output.join("\n")}\n`;
 }
+
+export type DiffableRevision = {
+  version: number;
+  rev: string;
+  title: string;
+  description?: string;
+  tags: string[];
+  source: string;
+};
+
+function metaBlock(revision: DiffableRevision): string {
+  const lines = [`title: ${revision.title}`];
+  if (revision.description) {
+    lines.push(`description: ${revision.description}`);
+  }
+  if (revision.tags.length > 0) {
+    lines.push(`tags: ${revision.tags.join(", ")}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function diffRevisions(
+  previewId: string,
+  fromRev: DiffableRevision,
+  toRev: DiffableRevision,
+): string {
+  const fromLabel = `${previewId}@v${fromRev.version} (${fromRev.rev})`;
+  const toLabel = `${previewId}@v${toRev.version} (${toRev.rev})`;
+  const parts: string[] = [];
+  const metaDiff = unifiedDiff(metaBlock(fromRev), metaBlock(toRev), {
+    fromLabel: `${fromLabel} meta`,
+    toLabel: `${toLabel} meta`,
+  });
+  if (metaDiff) {
+    parts.push(metaDiff);
+  }
+  const sourceDiff = unifiedDiff(fromRev.source, toRev.source, {
+    fromLabel,
+    toLabel,
+  });
+  if (sourceDiff) {
+    parts.push(sourceDiff);
+  }
+  return parts.join("\n");
+}

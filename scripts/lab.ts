@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { unifiedDiff } from "../src/lab/diff";
+import { diffRevisions } from "../src/lab/diff";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter";
 import {
   createPreview,
@@ -564,10 +564,7 @@ async function main(): Promise<void> {
       return;
     }
     const fromRev = await getRevision(id, fromArg || "HEAD~1");
-    const diff = unifiedDiff(fromRev.source, toRev.source, {
-      fromLabel: `${id}@v${fromRev.version} (${fromRev.rev})`,
-      toLabel: `${id}@v${toRev.version} (${toRev.rev})`,
-    });
+    const diff = diffRevisions(id, fromRev, toRev);
     const out = {
       previewId: id,
       from: `v${fromRev.version}`,
