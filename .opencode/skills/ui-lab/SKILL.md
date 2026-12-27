@@ -1,6 +1,6 @@
 ---
 name: ui-lab
-description: Publish, inspect, update, search, version, save, prune, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, update or delete a hosted preview, view revision history/diffs or roll back a preview, save/pin a preview to prevent 30-day cleanup, prune expired unsaved previews, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
+description: Publish, inspect, update, search, version, save, prune, manage linked image/file uploads, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, upload images or other files linked to a preview, update or delete a hosted preview, view revision history/diffs or roll back a preview, save/pin a preview to prevent 30-day cleanup, prune expired unsaved previews, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
 ---
 
 # UI Lab
@@ -37,6 +37,19 @@ uilab prune --days 30 --dry-run   # preview expired unsaved previews
 ```
 
 Refs accept `HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, or a 4+ char hash prefix.
+
+## Linked images and files
+
+```bash
+uilab asset upload card ./hero.png          # links file to preview; prints relative URL
+uilab assets card                           # list linked files (or: uilab asset list card)
+uilab asset rm card <asset-id>              # delete one linked file
+```
+
+- Supports images and other files (max 4 MB per file, up to 20 files per preview).
+- Reference the returned `/api/lab/previews/<id>/assets/<asset-id>` URL directly inside preview TSX (`<img src="..." />` or `<a href="...">`).
+- Deleting or pruning a preview automatically deletes all its linked files.
+- Hosted storage uses MongoDB GridFS (`ui-lab` via `MONGODB_URI`). Local dev stores files under `previews/.ui-lab/assets/`.
 
 ## Install and sign in
 

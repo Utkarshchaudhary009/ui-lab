@@ -46,6 +46,8 @@ pub struct Parsed {
     pub dir: Option<str> = Option.None
     pub url: Option<str> = Option.None
     pub token: Option<str> = Option.None
+    pub name: Option<str> = Option.None
+    pub mime_type: Option<str> = Option.None
 }
 
 pub fn usage() -> str {
@@ -68,6 +70,10 @@ Usage:
   uilab rename <id> <new title>
   uilab rm <id>
   uilab open <id> [--json]     Print the preview URL
+  uilab asset upload <id> <file> [--name <name>] [--type <mime>]
+  uilab asset list <id>        List files linked to a preview
+  uilab asset rm <id> <asset>  Delete a file from a preview
+  uilab assets <id>            Alias for asset list
   uilab upgrade                Update uilab in place
   uilab version                Print the version
   uilab skills list            List agent guides
@@ -96,6 +102,10 @@ Versioning & cleanup options:
   -n, --limit <n>              Max revisions to show in log
   --days <n>                   Age threshold in days for prune (default 30)
   --dry-run                    Preview what prune would delete
+
+Asset options:
+  --name <filename>            Override uploaded filename
+  --type <mime>                Override uploaded Content-Type
 
 Skills options:
   --full                       Include the full command reference in skills get
@@ -134,7 +144,7 @@ Default lab: https://ui-lab-psi.vercel.app
 
 priv fn is_value_flag(name: str) -> bool {
     match name {
-        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "message" | "rev" | "limit" | "days" | "dir" | "url" | "token" => true,
+        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "message" | "rev" | "limit" | "days" | "dir" | "url" | "token" | "name" | "type" => true,
         _ => false,
     }
 }
@@ -185,6 +195,12 @@ priv fn assign_value(mut parsed: Parsed, name: str, value: str) fails { uilab.er
         },
         "token" => {
             parsed.token = Option.Some(value.clone())
+        },
+        "name" => {
+            parsed.name = Option.Some(value.clone())
+        },
+        "type" => {
+            parsed.mime_type = Option.Some(value.clone())
         },
         _ => fail uilab.error.usage("Unknown option: --${name}"),
     }
@@ -696,6 +712,92 @@ priv fn command_rm(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.
     }
 }
 
+priv fn command_assets(parsed: Parsed, rest: Vec<str>, force_list: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let sub: str = if force_list {
+        "list"
+    } else if rest.len() > 0u64 {
+        rest[0u64].trim().clone()
+    } else {
+        "list"
+    }
+    let args: Vec<str> = if force_list { rest } else { tail(rest, 1u64) }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    match sub {
+        "list" | "ls" => {
+            if args.len() != 1u64 {
+                fail uilab.error.usage("Usage: uilab asset list <id> [--json]")
+            }
+            let id: str = args[0u64].trim().clone()
+            let envelope: uilab.model.AssetsEnvelope = uilab.client.list_assets(session.url, session.token, id)?
+            if parsed.json {
+                out("${pretty_json(envelope.assets)}\n")?
+            } else if envelope.assets.len() == 0u64 {
+                out("No files linked to ${id}.\n")?
+            } else {
+                let content: str = ""
+                for asset in envelope.assets {
+                    content.push("${uilab.text.pad_right(asset.id, 32u64)} ${uilab.text.pad_right(asset.contentType, 24u64)} ${asset.size} B  ${asset.url}\n")
+                }
+                out(content)?
+            }
+        },
+        "upload" | "add" => {
+            if args.len() < 1u64 {
+                fail uilab.error.usage("Usage: uilab asset upload <id> <file> [--name <name>] [--type <mime>] [--json]")
+            }
+            let id: str = args[0u64].trim().clone()
+            let file_path: str = match parsed.file {
+                .Some(value) => value.clone(),
+                .None => {
+                    if args.len() < 2u64 {
+                        fail uilab.error.usage("Usage: uilab asset upload <id> <file> [--name <name>] [--type <mime>] [--json]")
+                    }
+                    args[1u64].clone()
+                },
+            }
+            let data: Vec<u8> = try {
+                std.sys.Fs.read(file_path)?
+            } catch {
+                _ => fail uilab.error.io("Could not read file: ${file_path}"),
+            }
+            let filename: str = match parsed.name {
+                .Some(value) => {
+                    let trimmed: str = value.trim()
+                    if trimmed.len() > 0u64 { trimmed.clone() } else { uilab.text.basename(file_path) }
+                },
+                .None => uilab.text.basename(file_path),
+            }
+            let content_type: str = match parsed.mime_type {
+                .Some(value) => {
+                    let trimmed: str = value.trim()
+                    if trimmed.len() > 0u64 { trimmed.clone() } else { uilab.text.infer_content_type(filename) }
+                },
+                .None => uilab.text.infer_content_type(filename),
+            }
+            let envelope: uilab.model.AssetEnvelope = uilab.client.upload_asset(session.url, session.token, id, filename, content_type, move data)?
+            if parsed.json {
+                out("${pretty_json(envelope.asset)}\n")?
+            } else {
+                out("Uploaded ${envelope.asset.filename}\nURL ${envelope.asset.url}\n")?
+            }
+        },
+        "rm" | "delete" => {
+            if args.len() != 2u64 {
+                fail uilab.error.usage("Usage: uilab asset rm <id> <asset-id> [--json]")
+            }
+            let id: str = args[0u64].trim().clone()
+            let asset_id: str = args[1u64].trim().clone()
+            let envelope: uilab.model.AssetEnvelope = uilab.client.delete_asset(session.url, session.token, id, asset_id)?
+            if parsed.json {
+                out("${pretty_json(envelope.asset)}\n")?
+            } else {
+                out("Deleted ${envelope.asset.id}\n")?
+            }
+        },
+        _ => fail uilab.error.usage("Unknown asset command: ${sub}\nExpected upload, list, or rm."),
+    }
+}
+
 priv fn command_open(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { uilab.error.CliError } {
     if rest.len() == 0u64 {
         fail uilab.error.usage("Usage: uilab open <id>")
@@ -844,6 +946,8 @@ priv fn dispatch(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         "new" => command_new(parsed, rest)?,
         "rename" | "mv" => command_rename(parsed, rest)?,
         "rm" | "delete" => command_rm(parsed, rest)?,
+        "asset" => command_assets(parsed, rest, false)?,
+        "assets" => command_assets(parsed, rest, true)?,
         "open" => command_open(parsed, rest)?,
         "upgrade" => command_upgrade(parsed)?,
         "skills" | "skill" => command_skills(parsed, rest)?,
@@ -1143,5 +1247,30 @@ test "log, diff, restore, save, and prune call expected endpoints" {
         std.sys.Stdio.CaptureControl.clear_stdout()
         assert run(["prune", "--days", "30", "--dry-run"]) == 0u8
         assert std.sys.Stdio.CaptureControl.stdout_text()? == "Would delete stale\n"
+    }
+}
+
+test "asset list, upload, and rm call expected endpoints" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.Fs.write("/tmp/hero.png", [137u8, 80u8, 78u8, 71u8])?
+        http.ClientStubCtrl.on_get("/api/lab/previews/card/assets", 200u16, "{\"previewId\":\"card\",\"assets\":[{\"id\":\"hero-abcd1234.png\",\"previewId\":\"card\",\"filename\":\"hero.png\",\"contentType\":\"image/png\",\"size\":4,\"sha256\":\"deadbeef\",\"storage\":\"mongo\",\"url\":\"/api/lab/previews/card/assets/hero-abcd1234.png\",\"createdAt\":\"2026-12-27T00:00:00Z\"}]}")
+        http.ClientStubCtrl.on_post("/api/lab/previews/card/assets", 201u16, "{\"asset\":{\"id\":\"hero-abcd1234.png\",\"previewId\":\"card\",\"filename\":\"hero.png\",\"contentType\":\"image/png\",\"size\":4,\"sha256\":\"deadbeef\",\"storage\":\"mongo\",\"url\":\"/api/lab/previews/card/assets/hero-abcd1234.png\",\"createdAt\":\"2026-12-27T00:00:00Z\"}}")
+        http.ClientStubCtrl.on_delete("/api/lab/previews/card/assets/hero-abcd1234.png", 200u16, "{\"asset\":{\"id\":\"hero-abcd1234.png\",\"previewId\":\"card\",\"filename\":\"hero.png\",\"contentType\":\"image/png\",\"size\":4,\"sha256\":\"deadbeef\",\"storage\":\"mongo\",\"url\":\"/api/lab/previews/card/assets/hero-abcd1234.png\",\"createdAt\":\"2026-12-27T00:00:00Z\"}}")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["asset", "upload", "card", "/tmp/hero.png"]) == 0u8
+        let uploaded: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert uploaded.contains("Uploaded hero.png")
+        assert uploaded.contains("/api/lab/previews/card/assets/hero-abcd1234.png")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["assets", "card"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()?.contains("hero-abcd1234.png")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["asset", "rm", "card", "hero-abcd1234.png"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "Deleted hero-abcd1234.png\n"
     }
 }

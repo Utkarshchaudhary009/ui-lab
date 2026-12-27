@@ -173,6 +173,30 @@ pub struct PruneBody {
     pub dryRun: bool
 }
 
+@derive(std.Json)
+pub struct AssetInfo {
+    pub id: str
+    pub previewId: str
+    pub filename: str
+    pub contentType: str
+    pub size: u64
+    pub sha256: str
+    pub storage: str
+    pub url: str
+    pub createdAt: str
+}
+
+@derive(std.Json)
+pub struct AssetsEnvelope {
+    pub previewId: str
+    pub assets: Vec<AssetInfo>
+}
+
+@derive(std.Json)
+pub struct AssetEnvelope {
+    pub asset: AssetInfo
+}
+
 test "optional request fields are omitted when absent" {
     let body = PublishBody {
         id: Option.Some("pricing-card"),

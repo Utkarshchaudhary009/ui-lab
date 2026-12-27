@@ -571,6 +571,156 @@ export function openApiDocument(origin: string) {
           },
         },
       },
+      "/api/lab/previews/{id}/assets": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        get: {
+          operationId: "listPreviewAssets",
+          tags: ["previews"],
+          summary: "List uploaded images and files linked to a preview",
+          responses: {
+            "200": {
+              description: "Linked assets",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["previewId", "assets"],
+                    properties: {
+                      previewId: { type: "string" },
+                      assets: {
+                        type: "array",
+                        items: { $ref: "#/components/schemas/PreviewAsset" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+        post: {
+          operationId: "uploadPreviewAsset",
+          tags: ["previews"],
+          summary:
+            "Upload an image or file linked to a preview (deleted automatically with the preview)",
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  required: ["file"],
+                  properties: {
+                    file: { type: "string", format: "binary" },
+                    filename: { type: "string" },
+                    contentType: { type: "string" },
+                  },
+                },
+              },
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["filename", "dataBase64"],
+                  properties: {
+                    filename: { type: "string" },
+                    contentType: { type: "string" },
+                    dataBase64: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "Uploaded asset",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["asset"],
+                    properties: {
+                      asset: { $ref: "#/components/schemas/PreviewAsset" },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { $ref: "#/components/responses/BadRequest" },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": { $ref: "#/components/responses/Forbidden" },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/assets/{assetId}": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+          {
+            name: "assetId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        get: {
+          operationId: "getPreviewAsset",
+          tags: ["previews"],
+          summary: "Download or view an uploaded preview asset",
+          parameters: [
+            {
+              name: "download",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["1"] },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Asset binary content",
+            },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+        delete: {
+          operationId: "deletePreviewAsset",
+          tags: ["previews"],
+          summary: "Delete an uploaded asset from a preview you own",
+          security: [{ bearerAuth: [] }],
+          responses: {
+            "200": {
+              description: "Deleted asset",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["asset"],
+                    properties: {
+                      asset: { $ref: "#/components/schemas/PreviewAsset" },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": { $ref: "#/components/responses/Forbidden" },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
       "/api/lab/prune": {
         post: {
           operationId: "prunePreviews",
@@ -766,6 +916,34 @@ export function openApiDocument(origin: string) {
         },
       },
       schemas: {
+        PreviewAsset: {
+          type: "object",
+          required: [
+            "id",
+            "previewId",
+            "filename",
+            "contentType",
+            "size",
+            "sha256",
+            "storage",
+            "url",
+            "createdAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            previewId: { type: "string" },
+            filename: { type: "string" },
+            contentType: { type: "string" },
+            size: { type: "integer" },
+            sha256: { type: "string" },
+            storage: {
+              type: "string",
+              enum: ["mongo", "local", "memory"],
+            },
+            url: { type: "string" },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
         PreviewSummary: {
           type: "object",
           required: ["id", "title", "tags", "file", "url", "canManage"],

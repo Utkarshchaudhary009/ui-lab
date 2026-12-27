@@ -2,11 +2,18 @@ import {
   mkdir,
   readdir,
   readFile,
+  rename,
+  rm,
   stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import {
+  type AssetDownload,
+  type AssetStore,
+  prepareAssetUpload,
+} from "../server/asset-store.ts";
 import {
   buildRevision,
   capRevisions,
@@ -19,12 +26,14 @@ import {
 import {
   extractTags,
   LabError,
+  MAX_ASSETS_PER_PREVIEW,
   normalizeDescription,
   normalizeMessage,
   normalizeSource,
   normalizeTags,
   normalizeTitle,
   PREVIEW_ID_PATTERN,
+  type PreviewAsset,
   type PreviewMetadata,
   type PreviewRecord,
   type PreviewRevision,
@@ -38,6 +47,7 @@ import {
   templateFor,
   toRevisionSummary,
   toSummary,
+  validateAssetId,
   validateId,
 } from "../src/lab/core.ts";
 import { slugify } from "../src/lab/text.ts";
@@ -54,6 +64,7 @@ export type {
 export {
   extractTags,
   LabError,
+  MAX_ASSETS_PER_PREVIEW,
   normalizeDescription,
   normalizeSource,
   normalizeTags,
@@ -117,6 +128,185 @@ async function removeLocalState(id: string, dir: string): Promise<void> {
   try {
     await unlink(metaPath(id, dir));
   } catch {}
+}
+
+function assetsRootDir(dir: string): string {
+  return path.join(metaDir(dir), "assets");
+}
+
+function previewAssetsDir(id: string, dir: string): string {
+  validateId(id);
+  const root = path.resolve(assetsRootDir(dir));
+  const resolved = path.resolve(root, id);
+  if (!resolved.startsWith(`${root}${path.sep}`)) {
+    throw new LabError("Asset path escapes assets directory", 400);
+  }
+  return resolved;
+}
+
+function assetDataPath(id: string, assetId: string, dir: string): string {
+  validateAssetId(assetId);
+  const folder = previewAssetsDir(id, dir);
+  const resolved = path.resolve(folder, assetId);
+  if (!resolved.startsWith(`${folder}${path.sep}`)) {
+    throw new LabError("Asset path escapes preview assets directory", 400);
+  }
+  return resolved;
+}
+
+function assetMetaPath(id: string, assetId: string, dir: string): string {
+  return `${assetDataPath(id, assetId, dir)}.meta.json`;
+}
+
+export async function listAssets(
+  previewId: string,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewAsset[]> {
+  validateId(previewId);
+  const folder = previewAssetsDir(previewId, dir);
+  let entries: string[];
+  try {
+    entries = await readdir(folder);
+  } catch {
+    return [];
+  }
+  const assets: PreviewAsset[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".meta.json")) {
+      continue;
+    }
+    try {
+      const raw = await readFile(path.join(folder, entry), "utf8");
+      assets.push(JSON.parse(raw) as PreviewAsset);
+    } catch {}
+  }
+  return assets.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export async function getAsset(
+  previewId: string,
+  assetId: string,
+  dir: string = PREVIEWS_DIR,
+): Promise<AssetDownload> {
+  validateId(previewId);
+  validateAssetId(assetId);
+  let asset: PreviewAsset;
+  let data: Buffer;
+  try {
+    const raw = await readFile(assetMetaPath(previewId, assetId, dir), "utf8");
+    asset = JSON.parse(raw) as PreviewAsset;
+    data = await readFile(assetDataPath(previewId, assetId, dir));
+  } catch {
+    throw new LabError(`Asset not found: ${assetId}`, 404);
+  }
+  return { asset, data: new Uint8Array(data) };
+}
+
+export async function uploadAsset(
+  input: {
+    previewId: string;
+    filename: string;
+    contentType?: string;
+    data: Uint8Array;
+    ownerId?: string;
+  },
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewAsset> {
+  const prepared = prepareAssetUpload(input);
+  const existing = await listAssets(prepared.previewId, dir);
+  if (existing.length >= MAX_ASSETS_PER_PREVIEW) {
+    throw new LabError(
+      `A preview can have at most ${MAX_ASSETS_PER_PREVIEW} files`,
+      400,
+    );
+  }
+  const folder = previewAssetsDir(prepared.previewId, dir);
+  await mkdir(folder, { recursive: true });
+  const storageKey = `${prepared.previewId}/${prepared.id}`;
+  const asset: PreviewAsset = {
+    id: prepared.id,
+    previewId: prepared.previewId,
+    filename: prepared.filename,
+    contentType: prepared.contentType,
+    size: prepared.size,
+    sha256: prepared.sha256,
+    storage: "local",
+    storageKey,
+    createdAt: prepared.createdAt,
+    ...(prepared.ownerId ? { ownerId: prepared.ownerId } : {}),
+  };
+  await writeFile(
+    assetDataPath(prepared.previewId, prepared.id, dir),
+    Buffer.from(prepared.data),
+  );
+  await writeFile(
+    assetMetaPath(prepared.previewId, prepared.id, dir),
+    `${JSON.stringify(asset, null, 2)}\n`,
+    "utf8",
+  );
+  return asset;
+}
+
+export async function deleteAsset(
+  previewId: string,
+  assetId: string,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewAsset> {
+  validateId(previewId);
+  validateAssetId(assetId);
+  const { asset } = await getAsset(previewId, assetId, dir);
+  await unlink(assetDataPath(previewId, assetId, dir)).catch(() => undefined);
+  await unlink(assetMetaPath(previewId, assetId, dir)).catch(() => undefined);
+  return asset;
+}
+
+export async function deleteAllAssets(
+  previewId: string,
+  dir: string = PREVIEWS_DIR,
+): Promise<number> {
+  validateId(previewId);
+  const existing = await listAssets(previewId, dir);
+  const folder = previewAssetsDir(previewId, dir);
+  await rm(folder, { recursive: true, force: true });
+  return existing.length;
+}
+
+async function moveAssets(
+  fromId: string,
+  toId: string,
+  dir: string,
+): Promise<void> {
+  const existing = await listAssets(fromId, dir);
+  if (existing.length === 0) {
+    return;
+  }
+  const srcFolder = previewAssetsDir(fromId, dir);
+  const destFolder = previewAssetsDir(toId, dir);
+  await mkdir(assetsRootDir(dir), { recursive: true });
+  await rename(srcFolder, destFolder);
+  for (const asset of existing) {
+    const updated: PreviewAsset = {
+      ...asset,
+      previewId: toId,
+      storageKey: `${toId}/${asset.id}`,
+    };
+    await writeFile(
+      assetMetaPath(toId, asset.id, dir),
+      `${JSON.stringify(updated, null, 2)}\n`,
+      "utf8",
+    );
+  }
+}
+
+export function createLocalAssetStore(dir: string = PREVIEWS_DIR): AssetStore {
+  return {
+    backend: "local",
+    list: (previewId) => listAssets(previewId, dir),
+    get: (previewId, assetId) => getAsset(previewId, assetId, dir),
+    upload: (input) => uploadAsset(input, dir),
+    remove: (previewId, assetId) => deleteAsset(previewId, assetId, dir),
+    removeAllForPreview: (previewId) => deleteAllAssets(previewId, dir),
+  };
 }
 
 export function previewPath(id: string, dir: string = PREVIEWS_DIR): string {
@@ -472,6 +662,7 @@ export async function updatePreview(
 export async function deletePreview(
   id: unknown,
   dir: string = PREVIEWS_DIR,
+  options: { skipAssets?: boolean } = {},
 ): Promise<PreviewSummary> {
   if (typeof id !== "string") {
     throw new LabError("Preview id is required", 400);
@@ -479,6 +670,9 @@ export async function deletePreview(
   const record = await readRecord(id, dir);
   await unlink(previewPath(id, dir));
   await removeLocalState(id, dir);
+  if (!options.skipAssets) {
+    await deleteAllAssets(id, dir);
+  }
   return toSummary(record);
 }
 
@@ -507,9 +701,16 @@ export async function renamePreview(
     return toSummary(await readRecord(id, dir));
   }
   const oldState = await readLocalState(id, dir);
-  const { id: nextId } = await writeNewPreview(base, dir, () => updated);
+  const oldAssetPrefix = `/api/lab/previews/${id}/assets/`;
+  const { id: nextId } = await writeNewPreview(base, dir, (candidate) =>
+    updated.replaceAll(
+      oldAssetPrefix,
+      `/api/lab/previews/${candidate}/assets/`,
+    ),
+  );
   await unlink(oldPath);
   await removeLocalState(id, dir);
+  await moveAssets(id, nextId, dir);
   const nextRecord = await readRecord(nextId, dir);
   const oldRevs = withBaselineRevision(record, oldState?.revisions ?? []).map(
     (rev) => ({ ...rev, previewId: nextId }),
@@ -616,7 +817,7 @@ export async function setSaved(
 }
 
 export async function prunePreviews(
-  options: PruneOptions = {},
+  options: PruneOptions & { skipAssets?: boolean } = {},
   dir: string = PREVIEWS_DIR,
 ): Promise<PruneResult> {
   const summaries = await listPreviews(dir);
@@ -628,6 +829,9 @@ export async function prunePreviews(
     for (const target of plan.targets) {
       await unlink(previewPath(target.id, dir));
       await removeLocalState(target.id, dir);
+      if (!options.skipAssets) {
+        await deleteAllAssets(target.id, dir);
+      }
     }
   }
   return {

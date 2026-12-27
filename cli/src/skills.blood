@@ -20,7 +20,7 @@ pub struct InstallResult {
 
 pub const STUB: str = r#"---
 name: ui-lab
-description: Publish, inspect, update, search, version, save, prune, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, update or delete a hosted preview, view revision history/diffs or roll back a preview, save/pin a preview to prevent 30-day cleanup, prune expired unsaved previews, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
+description: Publish, inspect, update, search, version, save, prune, manage linked image/file uploads, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, upload images or other files linked to a preview, update or delete a hosted preview, view revision history/diffs or roll back a preview, save/pin a preview to prevent 30-day cleanup, prune expired unsaved previews, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
 ---
 
 # UI Lab
@@ -57,6 +57,19 @@ uilab prune --days 30 --dry-run   # preview expired unsaved previews
 ```
 
 Refs accept `HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, or a 4+ char hash prefix.
+
+## Linked images and files
+
+```bash
+uilab asset upload card ./hero.png          # links file to preview; prints relative URL
+uilab assets card                           # list linked files (or: uilab asset list card)
+uilab asset rm card <asset-id>              # delete one linked file
+```
+
+- Supports images and other files (max 4 MB per file, up to 20 files per preview).
+- Reference the returned `/api/lab/previews/<id>/assets/<asset-id>` URL directly inside preview TSX (`<img src="..." />` or `<a href="...">`).
+- Deleting or pruning a preview automatically deletes all its linked files.
+- Hosted storage uses MongoDB GridFS (`ui-lab` via `MONGODB_URI`). Local dev stores files under `previews/.ui-lab/assets/`.
 
 ## Install and sign in
 
@@ -205,6 +218,24 @@ uilab prune
 
 Revision refs accept `HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, or a 4+ char hash prefix. Restoring always creates a new revision so history is never destroyed.
 
+## Linked images and files
+
+Upload images or other files (max 4 MB per file, up to 20 per preview) linked directly to a preview:
+
+```bash
+uilab asset upload card ./hero.png
+# Uploaded hero.png
+# URL /api/lab/previews/card/assets/hero-a1b2c3d4.png
+
+uilab asset upload card ./spec.pdf --name product-spec.pdf --type application/pdf
+uilab assets card --json
+uilab asset rm card hero-a1b2c3d4.png
+```
+
+- Use the returned relative URL (`/api/lab/previews/<id>/assets/<asset-id>`) directly in your preview TSX (`<img src="..." />` or `<a href="...">`). Because previews render same-origin, relative URLs work both locally and hosted.
+- Linked assets are automatically deleted when the preview is deleted (`uilab rm`) or expired and pruned (`uilab prune` / daily cron).
+- Storage backend: MongoDB GridFS (`ui-lab` via `MONGODB_URI`) on hosted, or `previews/.ui-lab/assets/` in local dev.
+
 ## Find previews
 
 ```bash
@@ -269,7 +300,10 @@ pub const CORE_REFERENCE: str = r#"# Full command reference
 | `uilab publish <file> [options]` | Create or update a preview from a TSX file; alias `push` |
 | `uilab new <title> [--tags a,b]` | Create a preview with a starter template |
 | `uilab rename <id> <new title>` | Change title; alias `mv` |
-| `uilab rm <id>` | Delete a preview; alias `delete` |
+| `uilab rm <id>` | Delete a preview and all linked files; alias `delete` |
+| `uilab asset upload <id> <file> [--name <name>] [--type <mime>] [--json]` | Upload an image or file linked to a preview |
+| `uilab asset list <id> [--json]` | List files linked to a preview; shortcut `uilab assets <id>` |
+| `uilab asset rm <id> <asset-id> [--json]` | Delete one linked file from a preview |
 | `uilab open <id> [--json]` | Print the preview URL (does not launch a browser) |
 | `uilab upgrade` | Self-update from the latest GitHub Release with sha256 verification |
 | `uilab version` | Print `uilab <version>`; also `-V`/`--version` |
@@ -297,7 +331,9 @@ pub const CORE_REFERENCE: str = r#"# Full command reference
 | `-n <n>`, `--limit <n>` | log | Max revisions to return (1-100) |
 | `--days <n>` | prune | Age threshold in days (default 30) |
 | `--dry-run` | prune | List expired unsaved previews without deleting |
-| `--file <path>` | publish | File path alternative to the positional argument |
+| `--file <path>` | publish, asset upload | File path alternative to the positional argument |
+| `--name <filename>` | asset upload | Override uploaded filename |
+| `--type <mime>` | asset upload | Override uploaded Content-Type |
 | `--url <url>` | all remote commands | Lab base URL override (`UI_LAB_URL`) |
 | `--token <token>` | all remote commands | Agent key override (`UI_LAB_TOKEN`) |
 | `--json` | output commands | Machine-readable JSON on stdout |
@@ -317,6 +353,8 @@ Precedence: flags > environment (`UI_LAB_URL`, `UI_LAB_TOKEN`) > saved config > 
 - `diff --json`: `{ previewId, from, to, fromRev, toRev, diff, changed }`
 - `prune --json`: `{ cutoff, olderThanDays, dryRun, deleted: [...] }`
 - `rm --json`: summary `{ id, title, description?, tags, file, updatedAt?, url, canManage? }`
+- `asset list --json` / `assets --json`: array of `{ id, previewId, filename, contentType, size, sha256, storage, url, createdAt }`
+- `asset upload --json`, `asset rm --json`: `{ id, previewId, filename, contentType, size, sha256, storage, url, createdAt }`
 - `open --json`: `{ id, url }`
 - `login --json`: `{ url, loggedIn: true }`
 - `logout --json`: `{ loggedOut: true }`
@@ -333,6 +371,7 @@ Precedence: flags > environment (`UI_LAB_URL`, `UI_LAB_TOKEN`) > saved config > 
 - Description: optional; whitespace collapsed; 200 characters max; empty string clears it.
 - Tags: up to 8; lowercased, whitespace collapsed, deduplicated, empty tags dropped; comma-separated on the CLI.
 - Source: non-empty; 200,000 characters max; stored verbatim (BOM stripped).
+- Assets: non-empty; 4 MB max per file; up to 20 files per preview; linked assets are auto-deleted with their preview.
 - Previews can import only `react` and `lucide-react`; Tailwind v4 utility classes are available at view time.
 
 ## Config and environments
@@ -371,6 +410,7 @@ A preview is a single TSX source. It must default-export a React component. It m
 - Imports allowed: `react` and `lucide-react`. Nothing else resolves at runtime; unsupported imports throw when the preview renders.
 - Styling: Tailwind CSS v4 utilities work in every preview with no build step. Use standard class names; avoid external stylesheets, CSS imports, and inline `<link>` tags.
 - Rendering: previews run in a same-origin iframe. Tailwind responsive variants (`sm:`, `md:`, `lg:`) respond to the gallery viewport switcher (Mobile 390px, Tablet 768px, Desktop 1280px, Full width), not the outer window, so build responsive layouts normally.
+- Images and files: upload assets linked to a preview via the **Files** drawer in the preview page, `uilab asset upload <id> <file>`, `bun run lab asset upload <id> <file>`, or the MCP `upload_asset` tool. Reference the returned relative URL (`/api/lab/previews/<id>/assets/<asset-id>`) in `<img src="..." />` or `<a href="...">`. Linked files are automatically deleted when the preview is deleted or pruned.
 - Errors: a TSX syntax error, import failure, or render exception appears inside the preview with its stack trace instead of breaking the gallery. Read the stored source with `uilab get <id>`, fix, and republish with `--id <id>`.
 
 ## Example with state and an icon
@@ -473,7 +513,8 @@ Find the exact error text in the table, apply the fix, then verify with `uilab l
 - Publishing replaces the whole source, so always read the current source with `uilab get <id>` before editing and republishing with `--id <id>`.
 - To update only the title, use `uilab rename <id> "New title"`; it preserves source and id.
 - To clear a description or tags on update, pass `--description ""` or `--tags ""` to `publish --id <id>`.
-- `rm` is permanent; deleting a preview makes its `/p/<id>` and `/embed/<id>` URLs return not found.
+- `rm` is permanent; deleting a preview makes its `/p/<id>` and `/embed/<id>` URLs return not found and automatically deletes all linked images and files.
+- Asset uploads fail with 413 if a file exceeds 4 MB, 400 if empty or the preview already has 20 files, and 503 if `MONGODB_URI` is not configured on a hosted server.
 - A renamed preview keeps its id and URL; if you need a new slug, publish a new preview.
 
 ## Network, installation, and binary

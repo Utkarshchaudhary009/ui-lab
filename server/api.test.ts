@@ -11,6 +11,7 @@ import {
   toSummary,
 } from "../src/lab/core";
 import { handleLabApi } from "./api";
+import { createMemoryAssetStore } from "./asset-store";
 import type { Authenticate, AuthUser } from "./auth";
 import type { PreviewStore } from "./github-store";
 import {
@@ -754,5 +755,194 @@ describe("handleLabApi", () => {
     expect((await store.get("card")).saved).toBe(true);
     expect((await store.get("other-old")).id).toBe("other-old");
     await expect(store.get("old-unsaved")).rejects.toThrow("Preview not found");
+  });
+
+  test("uploads, serves, and auto-deletes linked assets on preview delete and prune", async () => {
+    const store = memoryStore();
+    const assetStore = createMemoryAssetStore();
+    const authA: Authenticate = async () => ({
+      userId: USER_A,
+      tokenType: "session_token",
+    });
+    const authB: Authenticate = async () => ({
+      userId: USER_B,
+      tokenType: "session_token",
+    });
+
+    await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/previews"),
+      { id: "hero", title: "Hero" },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const uploadRes = await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/previews/hero/assets"),
+      {
+        filename: "banner.png",
+        dataBase64: Buffer.from(pngBytes).toString("base64"),
+      },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(uploadRes.status).toBe(201);
+    const banner = (
+      uploadRes.body as {
+        asset: { id: string; url: string; contentType: string };
+      }
+    ).asset;
+    expect(banner.contentType).toBe("image/png");
+    expect(banner.url).toBe(`/api/lab/previews/hero/assets/${banner.id}`);
+
+    const htmlRes = await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/previews/hero/assets"),
+      {
+        filename: "page.html",
+        contentType: "text/html",
+        data: new Uint8Array(Buffer.from("<script>alert(1)</script>")),
+      },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(htmlRes.status).toBe(201);
+    const htmlAsset = (htmlRes.body as { asset: { id: string } }).asset;
+
+    const forbidden = await handleLabApi(
+      "DELETE",
+      new URL(`https://lab.example/api/lab/previews/hero/assets/${banner.id}`),
+      undefined,
+      undefined,
+      { store, assetStore, authenticate: authB, origin: "https://lab.example" },
+    );
+    expect(forbidden.status).toBe(403);
+
+    const listRes = await handleLabApi(
+      "GET",
+      new URL("https://lab.example/api/lab/previews/hero/assets"),
+      undefined,
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(listRes.status).toBe(200);
+    expect(
+      (listRes.body as { assets: Array<{ id: string }> }).assets.length,
+    ).toBe(2);
+
+    const getRes = await handleLabApi(
+      "GET",
+      new URL(`https://lab.example${banner.url}`),
+      undefined,
+      undefined,
+      { store, assetStore, origin: "https://lab.example" },
+    );
+    expect(getRes.status).toBe(200);
+    expect(Array.from(getRes.rawBody ?? [])).toEqual(Array.from(pngBytes));
+    expect(getRes.headers?.["Content-Type"]).toBe("image/png");
+    expect(getRes.headers?.["X-Content-Type-Options"]).toBe("nosniff");
+    expect(getRes.headers?.["Content-Security-Policy"]).toContain("sandbox");
+    expect(getRes.headers?.["Content-Disposition"]).toContain("inline");
+
+    const getHtmlRes = await handleLabApi(
+      "GET",
+      new URL(
+        `https://lab.example/api/lab/previews/hero/assets/${htmlAsset.id}`,
+      ),
+      undefined,
+      undefined,
+      { store, assetStore, origin: "https://lab.example" },
+    );
+    expect(getHtmlRes.headers?.["Content-Disposition"]).toContain("attachment");
+
+    const unicodeRes = await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/previews/hero/assets"),
+      {
+        filename: "写真-🚀.png",
+        dataBase64: Buffer.from(pngBytes).toString("base64"),
+      },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(unicodeRes.status).toBe(201);
+    const unicodeAsset = (unicodeRes.body as { asset: { id: string } }).asset;
+    const getUnicodeRes = await handleLabApi(
+      "GET",
+      new URL(
+        `https://lab.example/api/lab/previews/hero/assets/${unicodeAsset.id}`,
+      ),
+      undefined,
+      undefined,
+      { store, assetStore, origin: "https://lab.example" },
+    );
+    const disposition = getUnicodeRes.headers?.["Content-Disposition"] ?? "";
+    expect(disposition).toMatch(/^[\x20-\x7E]+$/);
+    expect(disposition).toContain("filename*=UTF-8''");
+    expect(disposition).toContain(encodeURIComponent("写真-🚀.png"));
+
+    const delAssetRes = await handleLabApi(
+      "DELETE",
+      new URL(
+        `https://lab.example/api/lab/previews/hero/assets/${htmlAsset.id}`,
+      ),
+      undefined,
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(delAssetRes.status).toBe(200);
+    expect((await assetStore.list("hero")).length).toBe(2);
+
+    const delPreviewRes = await handleLabApi(
+      "DELETE",
+      new URL("https://lab.example/api/lab/previews/hero"),
+      undefined,
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(delPreviewRes.status).toBe(200);
+    expect(
+      (delPreviewRes.body as { deletedAssets: number }).deletedAssets,
+    ).toBe(2);
+    expect(await assetStore.list("hero")).toEqual([]);
+
+    await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/previews"),
+      { id: "stale", title: "Stale" },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    const stale = await store.get("stale");
+    stale.updatedAt = new Date(Date.now() - 45 * 86_400_000).toISOString();
+    await assetStore.upload({
+      previewId: "stale",
+      filename: "temp.png",
+      data: pngBytes,
+      ownerId: USER_A,
+    });
+    expect((await assetStore.list("stale")).length).toBe(1);
+
+    const dryRunRes = await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/prune"),
+      { days: 30, dryRun: true },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(dryRunRes.status).toBe(200);
+    expect((await assetStore.list("stale")).length).toBe(1);
+
+    const pruneRes = await handleLabApi(
+      "POST",
+      new URL("https://lab.example/api/lab/prune"),
+      { days: 30 },
+      undefined,
+      { store, assetStore, authenticate: authA, origin: "https://lab.example" },
+    );
+    expect(pruneRes.status).toBe(200);
+    expect(await assetStore.list("stale")).toEqual([]);
   });
 });

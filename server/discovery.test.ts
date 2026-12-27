@@ -43,6 +43,8 @@ describe("discovery documents", () => {
         "/api/lab/previews/{id}/restore",
         "/api/lab/previews/{id}/save",
         "/api/lab/previews/{id}/unsave",
+        "/api/lab/previews/{id}/assets",
+        "/api/lab/previews/{id}/assets/{assetId}",
         "/api/lab/prune",
         "/api/lab/keys",
         "/api/lab/keys/{id}",

@@ -1,28 +1,41 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   deletePreview,
+  deletePreviewAsset,
   fetchConfig,
   fetchPreview,
+  fetchPreviewAssets,
   fetchPreviewVersions,
+  type LabAsset,
   type LabConfig,
   type LabPreview,
   restorePreviewVersion,
   setPreviewSaved,
+  uploadPreviewAsset,
 } from "./api";
 import { useLabAuth } from "./auth";
 import { CopyCommand } from "./copy-command";
-import type { PreviewRevisionSummary } from "./core";
+import {
+  formatBytes,
+  isImageContentType,
+  type PreviewRevisionSummary,
+} from "./core";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
+  CheckIcon,
+  CopyIcon,
   ExpandIcon,
   ExternalIcon,
+  FileIcon,
   HistoryIcon,
   MonitorIcon,
+  PaperclipIcon,
   PhoneIcon,
   TabletIcon,
   TrashIcon,
+  UploadIcon,
   XIcon,
 } from "./icons";
 import { embedPath } from "./route";
@@ -58,6 +71,13 @@ export function PreviewPage({ id }: { id: string }) {
   const [versions, setVersions] = useState<PreviewRevisionSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [restoringRef, setRestoringRef] = useState<string | null>(null);
+  const [assetsOpen, setAssetsOpen] = useState(false);
+  const [assets, setAssets] = useState<LabAsset[]>([]);
+  const [assetsLoading, setAssetsLoading] = useState(false);
+  const [uploadingAsset, setUploadingAsset] = useState(false);
+  const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
+  const [copiedAssetId, setCopiedAssetId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [iframeKey, setIframeKey] = useState(0);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const authKey = auth.isLoaded ? (auth.userId ?? "anon") : "loading";
@@ -166,6 +186,7 @@ export function PreviewPage({ id }: { id: string }) {
       setHistoryOpen(false);
       return;
     }
+    setAssetsOpen(false);
     setHistoryOpen(true);
     setHistoryLoading(true);
     setDeleteError(null);
@@ -178,6 +199,84 @@ export function PreviewPage({ id }: { id: string }) {
       );
     } finally {
       setHistoryLoading(false);
+    }
+  }
+
+  async function handleToggleAssets() {
+    if (!preview) {
+      return;
+    }
+    if (assetsOpen) {
+      setAssetsOpen(false);
+      return;
+    }
+    setHistoryOpen(false);
+    setAssetsOpen(true);
+    setAssetsLoading(true);
+    setDeleteError(null);
+    try {
+      const items = await fetchPreviewAssets(preview.id);
+      setAssets(items);
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Could not load files.",
+      );
+    } finally {
+      setAssetsLoading(false);
+    }
+  }
+
+  async function handleUploadFiles(fileList: FileList | null) {
+    if (!preview || !fileList || fileList.length === 0) {
+      return;
+    }
+    setUploadingAsset(true);
+    setDeleteError(null);
+    try {
+      const uploaded: LabAsset[] = [];
+      for (const file of Array.from(fileList)) {
+        uploaded.push(await uploadPreviewAsset(preview.id, file));
+      }
+      setAssets((current) => [...current, ...uploaded]);
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Could not upload file.",
+      );
+    } finally {
+      setUploadingAsset(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  async function handleDeleteAsset(asset: LabAsset) {
+    if (!preview) {
+      return;
+    }
+    setDeletingAssetId(asset.id);
+    setDeleteError(null);
+    try {
+      await deletePreviewAsset(preview.id, asset.id);
+      setAssets((current) => current.filter((item) => item.id !== asset.id));
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Could not delete file.",
+      );
+    } finally {
+      setDeletingAssetId(null);
+    }
+  }
+
+  async function handleCopyAssetUrl(asset: LabAsset) {
+    try {
+      await navigator.clipboard.writeText(asset.url);
+      setCopiedAssetId(asset.id);
+      window.setTimeout(() => {
+        setCopiedAssetId((current) => (current === asset.id ? null : current));
+      }, 1500);
+    } catch {
+      setDeleteError("Could not copy file URL.");
     }
   }
 
@@ -254,6 +353,22 @@ export function PreviewPage({ id }: { id: string }) {
             <div className="hidden md:block">
               <CopyCommand command={preview.url} label="Copy link" />
             </div>
+            <button
+              type="button"
+              onClick={handleToggleAssets}
+              aria-pressed={assetsOpen}
+              aria-label="Files and images"
+              className={`inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                assetsOpen
+                  ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <PaperclipIcon />
+              <span className="hidden lg:inline">
+                Files{assets.length > 0 ? ` (${assets.length})` : ""}
+              </span>
+            </button>
             <button
               type="button"
               onClick={handleToggleHistory}
@@ -379,6 +494,128 @@ export function PreviewPage({ id }: { id: string }) {
             className="block h-full w-full border-0 bg-white"
           />
         </div>
+        {assetsOpen ? (
+          <aside
+            aria-label="Files and images"
+            className="fixed right-4 top-20 z-30 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Files and images
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Deleted automatically with this preview.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssetsOpen(false)}
+                aria-label="Close files"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+              >
+                <XIcon size={14} />
+              </button>
+            </div>
+            {canManage ? (
+              <div className="border-b border-slate-100 p-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  onChange={(event) => handleUploadFiles(event.target.files)}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingAsset}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <UploadIcon size={14} />
+                  {uploadingAsset ? "Uploading…" : "Upload image or file"}
+                </button>
+              </div>
+            ) : null}
+            <div className="max-h-96 overflow-y-auto p-2">
+              {assetsLoading ? (
+                <p className="px-2 py-4 text-center text-xs text-slate-500">
+                  Loading files…
+                </p>
+              ) : assets.length === 0 ? (
+                <p className="px-2 py-4 text-center text-xs text-slate-500">
+                  No linked files yet.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {assets.map((asset) => (
+                    <li
+                      key={asset.id}
+                      className="flex items-center gap-2.5 rounded-lg border border-slate-100 p-2 hover:bg-slate-50"
+                    >
+                      {isImageContentType(asset.contentType) ? (
+                        <img
+                          src={asset.url}
+                          alt={asset.filename}
+                          className="h-10 w-10 shrink-0 rounded-md border border-slate-200 bg-white object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-slate-500">
+                          <FileIcon size={16} />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-slate-900">
+                          {asset.filename}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-500">
+                          {formatBytes(asset.size)} · {asset.contentType}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyAssetUrl(asset)}
+                          aria-label={`Copy URL for ${asset.filename}`}
+                          title="Copy URL for TSX"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          {copiedAssetId === asset.id ? (
+                            <CheckIcon size={13} />
+                          ) : (
+                            <CopyIcon size={13} />
+                          )}
+                        </button>
+                        <a
+                          href={asset.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open ${asset.filename}`}
+                          title="Open file"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <ExternalIcon size={13} />
+                        </a>
+                        {canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAsset(asset)}
+                            disabled={deletingAssetId === asset.id}
+                            aria-label={`Delete ${asset.filename}`}
+                            title="Delete file"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                          >
+                            <TrashIcon size={13} />
+                          </button>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </aside>
+        ) : null}
         {historyOpen ? (
           <aside
             aria-label="Version history"
