@@ -160,6 +160,33 @@ Facts to rely on:
 - `rename` rewrites `meta.title` inside the stored source when it can find a simple title property, and does not change the id or URL.
 - `rm` is permanent. Prefer cleaning up throwaway previews you published during testing.
 
+## Version history and saved previews (Git-like)
+
+Every create and update snapshots a revision (`v1`, `v2`, ...) with a short 7-char hash. Previews start unsaved and auto-expire 30 days after their last update; saving a preview keeps it indefinitely.
+
+```bash
+# Publish with a short message and pin it so 30-day cleanup skips it
+uilab publish ./card.tsx --id card -m "Add billing toggle" --save
+
+# Inspect history, show a past version, compare changes, restore non-destructively
+uilab log card -n 10
+uilab show card HEAD~1
+uilab get card --rev v1
+uilab diff card                        # HEAD~1 vs HEAD
+uilab diff card v1 HEAD                # specific range
+uilab restore card HEAD~1 -m "Roll back toggle"
+
+# Pin/unpin and prune expired unsaved previews
+uilab save card
+uilab unsave card
+uilab list --saved
+uilab list --unsaved
+uilab prune --days 30 --dry-run
+uilab prune
+```
+
+Revision refs accept `HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, or a 4+ char hash prefix. Restoring always creates a new revision so history is never destroyed.
+
 ## Find previews
 
 ```bash
@@ -214,7 +241,13 @@ pub const CORE_REFERENCE: str = r#"# Full command reference
 | `uilab login <token>` | Verify an agent key and save token + lab URL to config; `--token` also accepted |
 | `uilab logout` | Remove the saved token from config |
 | `uilab list [options]` | List previews; alias `ls` |
-| `uilab get <id> [--json]` | Print a preview's raw source (default) or full JSON record; alias `show` |
+| `uilab get <id> [--rev <ref>] [--json]` | Print a preview's raw source or past revision; alias `show <id> [ref]` or `<id>@<ref>` |
+| `uilab log <id> [-n <limit>] [--json]` | Show Git-like revision history (newest first) |
+| `uilab diff <id> [from] [to] [--json]` | Show unified diff (defaults to `HEAD~1..HEAD`) |
+| `uilab restore <id> <ref> [-m <msg>] [--json]` | Restore a past revision as a new revision; alias `revert` |
+| `uilab save <id> [--json]` | Pin preview so 30-day auto-cleanup skips it |
+| `uilab unsave <id> [--json]` | Unpin preview so it expires 30 days after last update |
+| `uilab prune [--days <n>] [--dry-run] [--json]` | Delete unsaved previews older than `n` days (default 30) |
 | `uilab publish <file> [options]` | Create or update a preview from a TSX file; alias `push` |
 | `uilab new <title> [--tags a,b]` | Create a preview with a starter template |
 | `uilab rename <id> <new title>` | Change title; alias `mv` |

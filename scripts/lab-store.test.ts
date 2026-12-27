@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { humanizeId, slugify } from "../src/lab/text";
@@ -7,14 +7,19 @@ import {
   createPreview,
   deletePreview,
   getPreview,
+  getRevision,
   LabError,
   listPreviews,
+  listRevisions,
   normalizeTags,
   normalizeTitle,
   parsePreviewMeta,
   previewPath,
+  prunePreviews,
   publishPreview,
   renamePreview,
+  restoreRevision,
+  setSaved,
   templateFor,
   updatePreview,
 } from "./lab-store";
@@ -214,5 +219,51 @@ describe("preview store CRUD", () => {
     expect(edited.title).toBe("Edited Card");
     expect(edited.source).toContain("Three");
     expect(edited.source).toContain('title: "Edited Card"');
+  });
+
+  test("tracks local revisions, restores versions, saves, and prunes old unsaved files", async () => {
+    const dir = await tempDir();
+    await publishPreview(
+      {
+        id: "card",
+        source: `export const meta = { title: "Card" };\nexport default () => <div>v1</div>;`,
+        message: "Initial",
+      },
+      dir,
+    );
+    await publishPreview(
+      {
+        id: "card",
+        source: `export const meta = { title: "Card" };\nexport default () => <div>v2</div>;`,
+        message: "Update",
+      },
+      dir,
+    );
+    const revisions = await listRevisions("card", dir);
+    expect(revisions.map((r) => r.version)).toEqual([2, 1]);
+    expect((await getRevision("card", "HEAD~1", dir)).source).toContain("v1");
+
+    const restored = await restoreRevision("card", "v1", {}, dir);
+    expect(restored.version).toBe(3);
+    expect(restored.source).toContain("v1");
+
+    const saved = await setSaved("card", true, dir);
+    expect(saved.saved).toBe(true);
+
+    await createPreview({ id: "old", title: "Old" }, dir);
+    const oldTime = new Date(Date.now() - 40 * 86_400_000);
+    await utimes(previewPath("old", dir), oldTime, oldTime);
+    await utimes(previewPath("card", dir), oldTime, oldTime);
+
+    const dryRun = await prunePreviews(
+      { olderThanDays: 30, dryRun: true },
+      dir,
+    );
+    expect(dryRun.deleted.map((item) => item.id)).toEqual(["old"]);
+    expect(await listPreviews(dir)).toHaveLength(2);
+
+    const pruned = await prunePreviews({ olderThanDays: 30 }, dir);
+    expect(pruned.deleted.map((item) => item.id)).toEqual(["old"]);
+    expect((await listPreviews(dir)).map((item) => item.id)).toEqual(["card"]);
   });
 });

@@ -6,12 +6,50 @@ import {
   createPreview,
   deletePreview,
   getPreview,
+  getRevision,
   LabError,
   listPreviews,
+  listRevisions,
+  prunePreviews,
+  restoreRevision,
+  setSaved,
   updatePreview,
 } from "./scripts/lab-store.ts";
-import type { PreviewRecord, PreviewSummary } from "./src/lab/core.ts";
-import { applyPreviewFilters, parsePreviewFilters } from "./src/lab/filter.ts";
+import { handleLabApi } from "./server/api.ts";
+import type { PreviewStore } from "./server/store-records.ts";
+
+const localStore: PreviewStore = {
+  list: () => listPreviews(),
+  get: (id) => getPreview(id),
+  create: async (input) => {
+    const created = await createPreview({
+      title: input.title,
+      tags: input.tags,
+      description: input.description,
+      source: input.source,
+      id: input.id,
+      message: input.message,
+      saved: input.saved,
+    });
+    return getPreview(created.id);
+  },
+  update: (id, input) =>
+    updatePreview(id, {
+      title: input.title,
+      description: input.description,
+      tags: input.tags,
+      source: input.source,
+      message: input.message,
+      saved: input.saved,
+    }),
+  remove: (id) => deletePreview(id),
+  listRevisions: (id) => listRevisions(id),
+  getRevision: (id, ref) => getRevision(id, ref),
+  restoreRevision: (id, ref, options) =>
+    restoreRevision(id, ref, { message: options?.message }),
+  setSaved: (id, saved) => setSaved(id, saved),
+  prune: (options) => prunePreviews(options),
+};
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.statusCode = status;
@@ -39,23 +77,6 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new LabError("Invalid JSON body", 400);
   }
-}
-
-function recordWithUrl(record: PreviewRecord, origin: string) {
-  return {
-    ...record,
-    file: `previews/${record.id}.tsx`,
-    url: `${origin}/p/${encodeURIComponent(record.id)}`,
-    canManage: true,
-  };
-}
-
-function summaryWithUrl(summary: PreviewSummary, origin: string) {
-  return {
-    ...summary,
-    url: `${origin}/p/${encodeURIComponent(summary.id)}`,
-    canManage: true,
-  };
 }
 
 function labApi(): Plugin {
@@ -87,73 +108,19 @@ function labApi(): Plugin {
             });
             return;
           }
-          if (pathname === "/api/lab/previews") {
-            if (method === "GET") {
-              const previews = await listPreviews();
-              const filters = parsePreviewFilters(url.searchParams);
-              const filtered = applyPreviewFilters(
-                previews,
-                { ...filters, mine: false },
-                { userId: null },
-              );
-              sendJson(res, 200, {
-                previews: filtered.map((item) => summaryWithUrl(item, origin)),
-              });
-              return;
-            }
-            if (method === "POST") {
-              const body = (await readJsonBody(req)) as Record<string, unknown>;
-              const created = await createPreview({
-                title: body.title,
-                tags: body.tags,
-                description: body.description,
-                source: body.source,
-                id: body.id,
-              });
-              const record = await getPreview(created.id);
-              sendJson(res, 201, { preview: recordWithUrl(record, origin) });
-              return;
-            }
-            if (method === "DELETE") {
-              const removed = await deletePreview(url.searchParams.get("id"));
-              sendJson(res, 200, {
-                preview: summaryWithUrl(removed, origin),
-              });
-              return;
-            }
-            sendJson(res, 405, { error: "Method not allowed" });
-            return;
-          }
-          const match = pathname.match(/^\/api\/lab\/previews\/([^/]+)$/);
-          if (!match?.[1]) {
-            sendJson(res, 404, { error: "Not found" });
-            return;
-          }
-          const id = decodeURIComponent(match[1]);
-          if (method === "GET") {
-            const record = await getPreview(id);
-            sendJson(res, 200, { preview: recordWithUrl(record, origin) });
-            return;
-          }
-          if (method === "PUT" || method === "PATCH") {
-            const body = (await readJsonBody(req)) as Record<string, unknown>;
-            const record = await updatePreview(id, {
-              title: body.title,
-              description: body.description,
-              tags: body.tags,
-              source: body.source,
-            });
-            sendJson(res, 200, { preview: recordWithUrl(record, origin) });
-            return;
-          }
-          if (method === "DELETE") {
-            const removed = await deletePreview(id);
-            sendJson(res, 200, {
-              preview: summaryWithUrl(removed, origin),
-            });
-            return;
-          }
-          sendJson(res, 405, { error: "Method not allowed" });
+          const body =
+            method === "POST" || method === "PUT" || method === "PATCH"
+              ? await readJsonBody(req)
+              : undefined;
+          const result = await handleLabApi(method, url, body, undefined, {
+            store: localStore,
+            authenticate: async () => ({
+              userId: "local",
+              tokenType: "session_token",
+            }),
+            origin,
+          });
+          sendJson(res, result.status, result.body);
         } catch (error) {
           if (error instanceof LabError) {
             sendJson(res, error.status, { error: error.message });

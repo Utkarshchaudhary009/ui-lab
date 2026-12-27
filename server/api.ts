@@ -4,6 +4,7 @@ import {
   type PreviewSummary,
   validateId,
 } from "../src/lab/core.js";
+import { unifiedDiff } from "../src/lab/diff.js";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter.js";
 import type { Authenticate, AuthUser } from "./auth.js";
 import type { CreateInput, PreviewStore, UpdateInput } from "./github-store.js";
@@ -83,6 +84,8 @@ function pickCreateInput(body: Record<string, unknown>): CreateInput {
     description: body.description,
     tags: body.tags,
     source: body.source,
+    message: body.message,
+    saved: body.saved,
   };
 }
 
@@ -92,7 +95,51 @@ function pickUpdateInput(body: Record<string, unknown>): UpdateInput {
     description: body.description,
     tags: body.tags,
     source: body.source,
+    message: body.message,
+    saved: body.saved,
   };
+}
+
+function safeDecode(segment: string, label: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new LabError(`Invalid ${label}`, 400);
+  }
+}
+
+function parseOptionalLimit(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    throw new LabError("limit must be an integer between 1 and 100", 400);
+  }
+  return value;
+}
+
+function parseOptionalDryRun(
+  bodyValue: unknown,
+  queryValue: string | null,
+): boolean {
+  if (bodyValue !== undefined) {
+    if (typeof bodyValue !== "boolean") {
+      throw new LabError("dryRun must be a boolean", 400);
+    }
+    return bodyValue;
+  }
+  if (queryValue === null || queryValue.trim() === "") {
+    return false;
+  }
+  const value = queryValue.trim().toLowerCase();
+  if (value === "true" || value === "1") {
+    return true;
+  }
+  if (value === "false" || value === "0") {
+    return false;
+  }
+  throw new LabError("dryRun must be true or false", 400);
 }
 
 export async function handleLabApi(
@@ -186,16 +233,180 @@ export async function handleLabApi(
       throw new LabError("Method not allowed", 405);
     }
 
+    if (pathname === "/api/lab/prune") {
+      if (method !== "POST") {
+        throw new LabError("Method not allowed", 405);
+      }
+      const currentUser = requireUser();
+      const parsedBody = parseBodyObject(body);
+      const olderThanDays =
+        parsedBody.days ?? url.searchParams.get("days") ?? undefined;
+      const dryRun = parseOptionalDryRun(
+        parsedBody.dryRun,
+        url.searchParams.get("dryRun"),
+      );
+      const result = await deps.store.prune({
+        olderThanDays,
+        dryRun,
+        ownerId: currentUser.userId,
+      });
+      return {
+        status: 200,
+        body: {
+          ...result,
+          deleted: result.deleted.map((item) =>
+            withSummaryUrl(item, origin, currentUser),
+          ),
+        },
+      };
+    }
+
+    const versionsMatch = pathname.match(
+      /^\/api\/lab\/previews\/([^/]+)\/versions$/,
+    );
+    if (versionsMatch?.[1]) {
+      const id = safeDecode(versionsMatch[1], "preview id");
+      validateId(id);
+      if (method !== "GET") {
+        throw new LabError("Method not allowed", 405);
+      }
+      const preview = await deps.store.get(id);
+      const limit = parseOptionalLimit(url.searchParams.get("limit"));
+      const allVersions = await deps.store.listRevisions(id);
+      const versions = limit ? allVersions.slice(0, limit) : allVersions;
+      return {
+        status: 200,
+        body: {
+          previewId: id,
+          currentVersion: preview.version ?? 1,
+          versions,
+        },
+      };
+    }
+
+    const versionRefMatch = pathname.match(
+      /^\/api\/lab\/previews\/([^/]+)\/versions\/([^/]+)$/,
+    );
+    if (versionRefMatch?.[1] && versionRefMatch[2]) {
+      const id = safeDecode(versionRefMatch[1], "preview id");
+      const ref = safeDecode(versionRefMatch[2], "revision ref");
+      validateId(id);
+      if (method !== "GET") {
+        throw new LabError("Method not allowed", 405);
+      }
+      const revision = await deps.store.getRevision(id, ref);
+      return {
+        status: 200,
+        body: { revision },
+      };
+    }
+
+    const diffMatch = pathname.match(/^\/api\/lab\/previews\/([^/]+)\/diff$/);
+    if (diffMatch?.[1]) {
+      const id = safeDecode(diffMatch[1], "preview id");
+      validateId(id);
+      if (method !== "GET") {
+        throw new LabError("Method not allowed", 405);
+      }
+      const preview = await deps.store.get(id);
+      const fromParam = url.searchParams.get("from")?.trim() || "";
+      const toParam = url.searchParams.get("to")?.trim() || "HEAD";
+      const toRev = await deps.store.getRevision(id, toParam);
+      if (!fromParam && (preview.version ?? 1) <= 1) {
+        return {
+          status: 200,
+          body: {
+            previewId: id,
+            from: `v${toRev.version}`,
+            to: `v${toRev.version}`,
+            fromRev: toRev.rev,
+            toRev: toRev.rev,
+            diff: "",
+            changed: false,
+          },
+        };
+      }
+      const fromRev = await deps.store.getRevision(id, fromParam || "HEAD~1");
+      const diff = unifiedDiff(fromRev.source, toRev.source, {
+        fromLabel: `${id}@v${fromRev.version} (${fromRev.rev})`,
+        toLabel: `${id}@v${toRev.version} (${toRev.rev})`,
+      });
+      return {
+        status: 200,
+        body: {
+          previewId: id,
+          from: `v${fromRev.version}`,
+          to: `v${toRev.version}`,
+          fromRev: fromRev.rev,
+          toRev: toRev.rev,
+          diff,
+          changed: diff.length > 0,
+        },
+      };
+    }
+
+    const restoreMatch = pathname.match(
+      /^\/api\/lab\/previews\/([^/]+)\/restore$/,
+    );
+    if (restoreMatch?.[1]) {
+      const id = safeDecode(restoreMatch[1], "preview id");
+      validateId(id);
+      if (method !== "POST") {
+        throw new LabError("Method not allowed", 405);
+      }
+      const currentUser = requireUser();
+      const existing = await deps.store.get(id);
+      assertCanManage(existing);
+      const parsedBody = parseBodyObject(body);
+      const ref = parsedBody.ref;
+      if (typeof ref !== "string" || !ref.trim()) {
+        throw new LabError("Revision ref is required", 400);
+      }
+      const restored = await deps.store.restoreRevision(id, ref, {
+        message: parsedBody.message,
+        ownerId: currentUser.userId,
+      });
+      return {
+        status: 200,
+        body: { preview: withRecordUrl(restored, origin, currentUser) },
+      };
+    }
+
+    const saveMatch = pathname.match(
+      /^\/api\/lab\/previews\/([^/]+)\/(save|unsave)$/,
+    );
+    if (saveMatch?.[1] && saveMatch[2]) {
+      const id = safeDecode(saveMatch[1], "preview id");
+      validateId(id);
+      const action = saveMatch[2];
+      const targetSaved =
+        action === "save"
+          ? method === "POST"
+            ? true
+            : method === "DELETE"
+              ? false
+              : undefined
+          : method === "POST"
+            ? false
+            : undefined;
+      if (targetSaved === undefined) {
+        throw new LabError("Method not allowed", 405);
+      }
+      const currentUser = requireUser();
+      const existing = await deps.store.get(id);
+      assertCanManage(existing);
+      const updated = await deps.store.setSaved(id, targetSaved);
+      return {
+        status: 200,
+        body: { preview: withRecordUrl(updated, origin, currentUser) },
+      };
+    }
+
     const match = pathname.match(/^\/api\/lab\/previews\/([^/]+)$/);
     if (!match?.[1]) {
       throw new LabError("Not found", 404);
     }
-    let id: string;
-    try {
-      id = decodeURIComponent(match[1]);
-    } catch {
-      throw new LabError("Invalid preview id", 400);
-    }
+    const id = safeDecode(match[1], "preview id");
     validateId(id);
 
     if (method === "GET") {

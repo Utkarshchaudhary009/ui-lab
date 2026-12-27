@@ -89,6 +89,8 @@ describe("createMongoStore", () => {
         tags: ["marketing", "card"],
         file: "previews/pricing-card.tsx",
         updatedAt: created.updatedAt,
+        version: 1,
+        saved: false,
       },
     ]);
     expect(await fake.store.get("pricing-card")).toEqual(created);
@@ -196,5 +198,53 @@ describe("createMongoStore", () => {
     expect(error).toBeInstanceOf(LabError);
     expect((error as LabError).status).toBe(502);
     expect((error as LabError).message).toContain("connection refused");
+  });
+
+  test("stores revisions, restores old versions, saves, and prunes expired unsaved docs", async () => {
+    const fake = fakeCollection();
+    const created = await fake.store.create({
+      id: "hero",
+      title: "Hero",
+      source: "export default () => <h1>v1</h1>;",
+      message: "Initial",
+    });
+    expect(created.version).toBe(1);
+    expect(created.saved).toBe(false);
+
+    const updated = await fake.store.update("hero", {
+      source: "export default () => <h1>v2</h1>;",
+      message: "Second",
+    });
+    expect(updated.version).toBe(2);
+
+    const revisions = await fake.store.listRevisions("hero");
+    expect(revisions.map((r) => r.version)).toEqual([2, 1]);
+    expect(revisions[0]?.message).toBe("Second");
+
+    const restored = await fake.store.restoreRevision("hero", "HEAD~1");
+    expect(restored.version).toBe(3);
+    expect(restored.source).toContain("v1");
+
+    const saved = await fake.store.setSaved("hero", true);
+    expect(saved.saved).toBe(true);
+    expect(saved.savedAt).toBeTruthy();
+
+    await fake.store.create({ id: "stale", title: "Stale" });
+    const staleDoc = fake.docs.get("stale");
+    if (staleDoc) {
+      staleDoc.updatedAt = "2025-01-01T00:00:00.000Z";
+    }
+    const heroDoc = fake.docs.get("hero");
+    if (heroDoc) {
+      heroDoc.updatedAt = "2025-01-01T00:00:00.000Z";
+    }
+
+    const pruned = await fake.store.prune({
+      olderThanDays: 30,
+      now: new Date("2026-12-27T00:00:00.000Z"),
+    });
+    expect(pruned.deleted.map((item) => item.id)).toEqual(["stale"]);
+    expect(fake.docs.has("stale")).toBe(false);
+    expect(fake.docs.has("hero")).toBe(true);
   });
 });

@@ -125,6 +125,8 @@ describe("createGitHubStore", () => {
         tags: ["marketing", "card"],
         file: "previews/pricing-card.tsx",
         updatedAt: created.updatedAt,
+        version: 1,
+        saved: false,
       },
     ]);
     expect(await fake.store.get("pricing-card")).toEqual(created);
@@ -234,5 +236,36 @@ describe("createGitHubStore", () => {
       expect(error).toBeInstanceOf(LabError);
       expect((error as LabError).status).toBe(502);
     }
+  });
+
+  test("tracks revisions, restores, saves, and prunes", async () => {
+    const fake = fakeGitHub();
+    await fake.store.create({
+      id: "hero",
+      title: "Hero",
+      source: "export default () => <h1>v1</h1>;",
+    });
+    await fake.store.update("hero", {
+      source: "export default () => <h1>v2</h1>;",
+      message: "v2",
+    });
+    const revisions = await fake.store.listRevisions("hero");
+    expect(revisions.map((r) => r.version)).toEqual([2, 1]);
+    const restored = await fake.store.restoreRevision("hero", "v1");
+    expect(restored.version).toBe(3);
+    expect(restored.source).toContain("v1");
+    const saved = await fake.store.setSaved("hero", true);
+    expect(saved.saved).toBe(true);
+    const pruned = await fake.store.prune({
+      olderThanDays: 1,
+      now: new Date(Date.now() + 10 * 86_400_000),
+    });
+    expect(pruned.deleted).toEqual([]);
+    await fake.store.setSaved("hero", false);
+    const prunedAfterUnsave = await fake.store.prune({
+      olderThanDays: 1,
+      now: new Date(Date.now() + 10 * 86_400_000),
+    });
+    expect(prunedAfterUnsave.deleted.map((item) => item.id)).toEqual(["hero"]);
   });
 });

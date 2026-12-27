@@ -1,18 +1,31 @@
 import { describe, expect, test } from "bun:test";
 import {
   LabError,
+  normalizeMessage,
   type PreviewRecord,
+  type PreviewRevision,
   type PreviewSummary,
+  resolveRevisionRef,
   slugForTitle,
+  toRevisionSummary,
   toSummary,
 } from "../src/lab/core";
 import { handleLabApi } from "./api";
 import type { Authenticate, AuthUser } from "./auth";
 import type { PreviewStore } from "./github-store";
+import {
+  applySavedFlag,
+  buildRevision,
+  capRevisions,
+  planPrune,
+  updateRecordWithRevision,
+  withBaselineRevision,
+} from "./store-records";
 
 function memoryStore(): PreviewStore {
   const records = new Map<string, PreviewRecord>();
-  return {
+  const revisions = new Map<string, PreviewRevision[]>();
+  const store: PreviewStore = {
     async list() {
       return [...records.values()]
         .map(toSummary)
@@ -32,6 +45,7 @@ function memoryStore(): PreviewStore {
         throw new LabError(`Preview already exists: ${id}`, 409);
       }
       const now = new Date().toISOString();
+      const saved = input.saved === true;
       const record: PreviewRecord = {
         id,
         title,
@@ -45,7 +59,12 @@ function memoryStore(): PreviewStore {
             : `export default () => <div>${title}</div>;`,
         createdAt: now,
         updatedAt: now,
+        version: 1,
+        saved,
       };
+      if (saved) {
+        record.savedAt = now;
+      }
       if (typeof input.description === "string" && input.description) {
         record.description = input.description;
       }
@@ -53,6 +72,13 @@ function memoryStore(): PreviewStore {
         record.ownerId = input.ownerId;
       }
       records.set(id, record);
+      revisions.set(id, [
+        buildRevision(record, 1, {
+          message: normalizeMessage(input.message) ?? "Initial version",
+          authorId: record.ownerId,
+          createdAt: now,
+        }),
+      ]);
       return record;
     },
     async update(id, input) {
@@ -60,34 +86,17 @@ function memoryStore(): PreviewStore {
       if (!existing) {
         throw new LabError(`Preview not found: ${id}`, 404);
       }
-      const next: PreviewRecord = {
-        ...existing,
-        title: input.title !== undefined ? String(input.title) : existing.title,
-        source:
-          input.source !== undefined ? String(input.source) : existing.source,
-        updatedAt: new Date().toISOString(),
-      };
-      if (input.tags !== undefined) {
-        next.tags =
-          typeof input.tags === "string"
-            ? input.tags.split(",").filter(Boolean)
-            : Array.isArray(input.tags)
-              ? (input.tags as string[])
-              : [];
+      const { record, revision } = updateRecordWithRevision(
+        existing,
+        input,
+        new Date().toISOString(),
+      );
+      records.set(id, record);
+      if (revision) {
+        const list = withBaselineRevision(existing, revisions.get(id) ?? []);
+        revisions.set(id, capRevisions([...list, revision]));
       }
-      if (input.description !== undefined) {
-        if (input.description === "") {
-          delete next.description;
-        } else {
-          next.description = String(input.description);
-        }
-      }
-      const ownerId = existing.ownerId ?? input.ownerId;
-      if (ownerId) {
-        next.ownerId = ownerId;
-      }
-      records.set(id, next);
-      return next;
+      return record;
     },
     async remove(id) {
       const existing = records.get(id);
@@ -95,10 +104,56 @@ function memoryStore(): PreviewStore {
         throw new LabError(`Preview not found: ${id}`, 404);
       }
       records.delete(id);
+      revisions.delete(id);
       const summary: PreviewSummary = toSummary(existing);
       return summary;
     },
+    async listRevisions(id) {
+      const record = await store.get(id);
+      return withBaselineRevision(record, revisions.get(id) ?? [])
+        .sort((a, b) => b.version - a.version)
+        .map(toRevisionSummary);
+    },
+    async getRevision(id, ref) {
+      const record = await store.get(id);
+      const list = withBaselineRevision(record, revisions.get(id) ?? []);
+      return resolveRevisionRef(ref, list, record.version ?? 1);
+    },
+    async restoreRevision(id, ref, options) {
+      const target = await store.getRevision(id, ref);
+      return store.update(id, {
+        title: target.title,
+        description: target.description ?? "",
+        tags: target.tags,
+        source: target.source,
+        message:
+          normalizeMessage(options?.message) ?? `Restore v${target.version}`,
+        ownerId: options?.ownerId,
+      });
+    },
+    async setSaved(id, saved) {
+      const existing = await store.get(id);
+      const next = applySavedFlag(existing, saved, new Date().toISOString());
+      records.set(id, next);
+      return next;
+    },
+    async prune(options) {
+      const plan = planPrune([...records.values()], options);
+      if (!plan.dryRun) {
+        for (const target of plan.targets) {
+          records.delete(target.id);
+          revisions.delete(target.id);
+        }
+      }
+      return {
+        cutoff: plan.cutoff,
+        olderThanDays: plan.olderThanDays,
+        dryRun: plan.dryRun,
+        deleted: plan.targets.map(toSummary),
+      };
+    },
   };
+  return store;
 }
 
 const ORIGIN = "https://lab.example.com";
@@ -242,6 +297,8 @@ describe("handleLabApi", () => {
           tags: ["landing", "hero"],
           file: "previews/hero-banner.tsx",
           updatedAt: (record as { updatedAt: string }).updatedAt,
+          version: 1,
+          saved: false,
           url: `${ORIGIN}/p/hero-banner`,
           canManage: true,
         },
@@ -464,6 +521,8 @@ describe("handleLabApi", () => {
             tags: [],
             file: "previews/sample-card.tsx",
             updatedAt: expect.any(String),
+            version: 1,
+            saved: false,
             url: `${ORIGIN}/p/sample-card`,
             canManage: false,
           },
@@ -533,5 +592,167 @@ describe("handleLabApi", () => {
       status: 404,
       body: { error: "Preview not found: missing" },
     });
+  });
+
+  test("tracks versions, diffs, restores, saves, and prunes expired unsaved previews", async () => {
+    const store = memoryStore();
+    const authA = as(USER_A);
+    const authB = as(USER_B);
+
+    const created = await api(store, "POST", "/api/lab/previews", {
+      ...authA,
+      body: {
+        title: "Card",
+        source: "export default () => <div>v1</div>;",
+        message: "Initial card",
+      },
+    });
+    expect(created.status).toBe(201);
+    expect(
+      (created.body as { preview: { version: number; saved: boolean } })
+        .preview,
+    ).toMatchObject({ version: 1, saved: false });
+
+    const updated = await api(store, "PUT", "/api/lab/previews/card", {
+      ...authA,
+      body: {
+        source: "export default () => <div>v2</div>;",
+        message: "Bump text",
+      },
+    });
+    expect(updated.status).toBe(200);
+    expect(
+      (updated.body as { preview: { version: number } }).preview.version,
+    ).toBe(2);
+
+    const history = await api(store, "GET", "/api/lab/previews/card/versions");
+    expect(history.status).toBe(200);
+    const versions = (
+      history.body as {
+        currentVersion: number;
+        versions: Array<{ version: number; message?: string; rev: string }>;
+      }
+    ).versions;
+    expect(versions.map((v) => v.version)).toEqual([2, 1]);
+    expect(versions[0]?.message).toBe("Bump text");
+    expect(versions[1]?.message).toBe("Initial card");
+
+    const v1 = await api(
+      store,
+      "GET",
+      "/api/lab/previews/card/versions/HEAD~1",
+    );
+    expect(v1.status).toBe(200);
+    expect(
+      (v1.body as { revision: { source: string } }).revision.source,
+    ).toContain("v1");
+
+    const diff = await api(store, "GET", "/api/lab/previews/card/diff");
+    expect(diff.status).toBe(200);
+    expect((diff.body as { changed: boolean; diff: string }).changed).toBe(
+      true,
+    );
+    expect((diff.body as { diff: string }).diff).toContain(
+      "-export default () => <div>v1</div>;",
+    );
+    expect((diff.body as { diff: string }).diff).toContain(
+      "+export default () => <div>v2</div>;",
+    );
+
+    const forbiddenRestore = await api(
+      store,
+      "POST",
+      "/api/lab/previews/card/restore",
+      { ...authB, body: { ref: "v1" } },
+    );
+    expect(forbiddenRestore.status).toBe(403);
+
+    const restored = await api(
+      store,
+      "POST",
+      "/api/lab/previews/card/restore",
+      {
+        ...authA,
+        body: { ref: "v1" },
+      },
+    );
+    expect(restored.status).toBe(200);
+    expect(
+      (restored.body as { preview: { version: number; source: string } })
+        .preview,
+    ).toMatchObject({
+      version: 3,
+      source: "export default () => <div>v1</div>;",
+    });
+
+    const savedRes = await api(
+      store,
+      "POST",
+      "/api/lab/previews/card/save",
+      authA,
+    );
+    expect(savedRes.status).toBe(200);
+    expect(
+      (savedRes.body as { preview: { saved: boolean } }).preview.saved,
+    ).toBe(true);
+
+    const onlySaved = await api(
+      store,
+      "GET",
+      "/api/lab/previews?saved=true",
+      authA,
+    );
+    expect(previewIds(onlySaved.body)).toEqual(["card"]);
+    const onlyUnsaved = await api(
+      store,
+      "GET",
+      "/api/lab/previews?saved=false",
+      authA,
+    );
+    expect(previewIds(onlyUnsaved.body)).toEqual([]);
+
+    const oldDate = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    await store.create({
+      id: "old-unsaved",
+      title: "Old unsaved",
+      ownerId: USER_A,
+    });
+    const oldUnsaved = await store.get("old-unsaved");
+    oldUnsaved.updatedAt = oldDate;
+    const savedCard = await store.get("card");
+    savedCard.updatedAt = oldDate;
+    await store.create({
+      id: "other-old",
+      title: "Other old",
+      ownerId: USER_B,
+    });
+    const otherOld = await store.get("other-old");
+    otherOld.updatedAt = oldDate;
+
+    const dryRun = await api(store, "POST", "/api/lab/prune", {
+      ...authA,
+      body: { days: 30, dryRun: true },
+    });
+    expect(dryRun.status).toBe(200);
+    expect(
+      (dryRun.body as { deleted: Array<{ id: string }> }).deleted.map(
+        (d) => d.id,
+      ),
+    ).toEqual(["old-unsaved"]);
+    expect((await store.get("old-unsaved")).id).toBe("old-unsaved");
+
+    const pruned = await api(store, "POST", "/api/lab/prune", {
+      ...authA,
+      body: { days: 30 },
+    });
+    expect(pruned.status).toBe(200);
+    expect(
+      (pruned.body as { deleted: Array<{ id: string }> }).deleted.map(
+        (d) => d.id,
+      ),
+    ).toEqual(["old-unsaved"]);
+    expect((await store.get("card")).saved).toBe(true);
+    expect((await store.get("other-old")).id).toBe("other-old");
+    await expect(store.get("old-unsaved")).rejects.toThrow("Preview not found");
   });
 });

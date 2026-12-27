@@ -75,4 +75,23 @@ describe("splitArgs", () => {
     expect(params.get("tag")).toBe("auth");
     expect(params.has("mine")).toBe(false);
   });
+
+  test("parses git-like versioning, saved, and prune flags", () => {
+    const pub = splitArgs(["publish", "card.tsx", "-m", "Initial", "--save"]);
+    expect(pub.flags.get("message")).toBe("Initial");
+    expect(pub.flags.get("save")).toBe("true");
+
+    const log = splitArgs(["log", "card", "-n", "5"]);
+    expect(log.positional).toEqual(["log", "card"]);
+    expect(log.flags.get("limit")).toBe("5");
+
+    const savedList = splitArgs(["list", "--saved"]);
+    expect(listSearchParams(savedList.flags).get("saved")).toBe("true");
+    const unsavedList = splitArgs(["list", "--unsaved"]);
+    expect(listSearchParams(unsavedList.flags).get("saved")).toBe("false");
+
+    const prune = splitArgs(["prune", "--days", "14", "--dry-run"]);
+    expect(prune.flags.get("days")).toBe("14");
+    expect(prune.flags.get("dry-run")).toBe("true");
+  });
 });

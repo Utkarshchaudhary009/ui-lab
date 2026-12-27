@@ -1,14 +1,23 @@
 import { readFile } from "node:fs/promises";
+import { unifiedDiff } from "../src/lab/diff";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter";
 import {
   createPreview,
   deletePreview,
   getPreview,
+  getRevision,
   listPreviews,
+  listRevisions,
   type PreviewRecord,
+  type PreviewRevision,
+  type PreviewRevisionSummary,
   type PreviewSummary,
+  type PruneResult,
+  prunePreviews,
   publishPreview,
   renamePreview,
+  restoreRevision,
+  setSaved,
 } from "./lab-store";
 
 const DEFAULT_URL = "http://localhost:5173";
@@ -33,30 +42,52 @@ function usage(): void {
   console.log(`UI Lab — publish and manage preview components
 
 Local (default, edits previews/<id>.tsx):
-  bun run lab list [--search <text>] [--tag <tags>] [--json]
-  bun run lab new <title> [--tags a,b]
-  bun run lab publish <file> [--id <id>] [--title <title>]
+  bun run lab list [--search <text>] [--tag <tags>] [--saved|--unsaved] [--json]
+  bun run lab new <title> [--tags a,b] [--save]
+  bun run lab publish <file> [--id <id>] [--title <title>] [-m <msg>] [--save]
+  bun run lab get <id> [--rev <ref>] [--json]
+  bun run lab show <id> [ref] [--json]
+  bun run lab log <id> [-n <limit>] [--json]
+  bun run lab diff <id> [from] [to] [--json]
+  bun run lab restore <id> <ref> [-m <msg>] [--json]
+  bun run lab save <id> [--json]
+  bun run lab unsave <id> [--json]
+  bun run lab prune [--days 30] [--dry-run] [--json]
   bun run lab rename <id> <new title>
   bun run lab rm <id>
-  bun run lab get <id> [--json]
   bun run lab open <id>
 
 Remote (set UI_LAB_URL and UI_LAB_TOKEN, or pass --url and --token):
-  bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card
-  bun run lab publish ./card.tsx --id pricing-card
-  bun run lab list [--search <text>] [--tag <tags>] [--mine] [--json]
-  bun run lab get pricing-card [--json]
-  bun run lab rename pricing-card "New title"
-  bun run lab rm pricing-card
-  bun run lab open pricing-card
+  bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card -m "Initial"
+  bun run lab list [--search <text>] [--tag <tags>] [--mine] [--saved|--unsaved] [--json]
+  bun run lab log pricing-card [-n 10] [--json]
+  bun run lab show pricing-card HEAD~1
+  bun run lab diff pricing-card [from] [to]
+  bun run lab restore pricing-card HEAD~1 -m "Roll back"
+  bun run lab save pricing-card
+  bun run lab unsave pricing-card
+  bun run lab prune [--days 30] [--dry-run]
 
 A preview file default-exports a React component and may export meta with
-title, description, and tags. Previews can import react and lucide-react.`);
+title, description, and tags. Previews can import react and lucide-react.
+Revision refs accept HEAD, HEAD^, HEAD~N, vN, N, or a short hash prefix.
+Unsaved previews expire after 30 days; saved previews are kept.`);
 }
 
 function formatPreview(preview: PreviewSummary): string {
+  const version = preview.version ? ` v${preview.version}` : "";
+  const saved = preview.saved ? " [saved]" : "";
   const tags = preview.tags.length > 0 ? `  [${preview.tags.join(", ")}]` : "";
-  return `${preview.id.padEnd(28)} ${preview.title}${tags}`;
+  return `${preview.id.padEnd(28)} ${preview.title}${version}${saved}${tags}`;
+}
+
+function formatRevision(
+  revision: PreviewRevisionSummary,
+  currentVersion: number,
+): string {
+  const head = revision.version === currentVersion ? " (HEAD)" : "       ";
+  const msg = revision.message ? `  ${revision.message}` : "";
+  return `v${revision.version} ${revision.rev}${head}  ${revision.createdAt}${msg}`;
 }
 
 const VALUE_FLAGS = new Set([
@@ -70,6 +101,10 @@ const VALUE_FLAGS = new Set([
   "description",
   "url",
   "token",
+  "message",
+  "rev",
+  "limit",
+  "days",
 ]);
 
 export function listSearchParams(flags: Map<string, string>): URLSearchParams {
@@ -84,6 +119,11 @@ export function listSearchParams(flags: Map<string, string>): URLSearchParams {
   }
   if (flags.has("mine")) {
     params.set("mine", "true");
+  }
+  if (flags.has("saved")) {
+    params.set("saved", "true");
+  } else if (flags.has("unsaved")) {
+    params.set("saved", "false");
   }
   return params;
 }
@@ -107,8 +147,42 @@ export function splitArgs(argv: string[]): {
       flags.set("mine", "true");
       continue;
     }
+    if (arg === "--save") {
+      flags.set("save", "true");
+      continue;
+    }
+    if (arg === "--saved") {
+      flags.set("saved", "true");
+      continue;
+    }
+    if (arg === "--unsaved") {
+      flags.set("unsaved", "true");
+      continue;
+    }
+    if (arg === "--dry-run") {
+      flags.set("dry-run", "true");
+      continue;
+    }
     if (arg === "--help" || arg === "-h") {
       flags.set("help", "true");
+      continue;
+    }
+    if (arg === "-m") {
+      const value = argv[index + 1];
+      index += 1;
+      if (value === undefined) {
+        throw new Error("-m needs a value");
+      }
+      flags.set("message", value);
+      continue;
+    }
+    if (arg === "-n") {
+      const value = argv[index + 1];
+      index += 1;
+      if (value === undefined) {
+        throw new Error("-n needs a value");
+      }
+      flags.set("limit", value);
       continue;
     }
     if (arg === "--") {
@@ -180,7 +254,9 @@ async function remoteRequest<T>(
     const message =
       response.status === 401
         ? "Agent key required. Set UI_LAB_TOKEN or pass --token (create one under Agent keys in the gallery)."
-        : (payload.error ?? `Request failed (${response.status})`);
+        : typeof payload.error === "string" && payload.error.trim()
+          ? payload.error
+          : `Request failed (${response.status})`;
     throw new RemoteError(message, response.status);
   }
   return payload as T;
@@ -220,6 +296,8 @@ async function publish(
   const description = flags.get("description");
   const tags = flags.get("tags");
   const id = flags.get("id");
+  const message = flags.get("message");
+  const saved = flags.has("save") ? true : undefined;
 
   if (isRemote(flags)) {
     const body: Record<string, unknown> = { source };
@@ -227,6 +305,8 @@ async function publish(
     if (title !== undefined) body.title = title;
     if (description !== undefined) body.description = description;
     if (tags !== undefined) body.tags = tags;
+    if (message !== undefined) body.message = message;
+    if (saved !== undefined) body.saved = saved;
 
     if (id) {
       try {
@@ -263,6 +343,8 @@ async function publish(
     id,
     title,
     source,
+    message,
+    saved,
   });
   const file = `previews/${preview.id}.tsx`;
   if (flags.has("json")) {
@@ -327,9 +409,37 @@ async function main(): Promise<void> {
   }
 
   if (command === "get" || command === "show") {
-    const [id] = rest;
-    if (!id) {
-      throw new Error("Usage: bun run lab get <id>");
+    const [rawId, rawRef] = rest;
+    if (!rawId) {
+      throw new Error("Usage: bun run lab get <id> [--rev <ref>]");
+    }
+    const atIndex = rawId.indexOf("@");
+    const id = atIndex === -1 ? rawId : rawId.slice(0, atIndex);
+    const ref =
+      flags.get("rev") ??
+      rawRef ??
+      (atIndex === -1 ? undefined : rawId.slice(atIndex + 1));
+    if (ref) {
+      if (isRemote(flags)) {
+        const revision = (
+          await remoteRequest<{ revision: PreviewRevision }>(
+            flags,
+            "GET",
+            `/api/lab/previews/${encodeURIComponent(id)}/versions/${encodeURIComponent(ref)}`,
+          )
+        ).revision;
+        console.log(
+          flags.has("json")
+            ? JSON.stringify(revision, null, 2)
+            : revision.source,
+        );
+        return;
+      }
+      const revision = await getRevision(id, ref);
+      console.log(
+        flags.has("json") ? JSON.stringify(revision, null, 2) : revision.source,
+      );
+      return;
     }
     if (isRemote(flags)) {
       const preview = (
@@ -348,6 +458,243 @@ async function main(): Promise<void> {
     console.log(
       flags.has("json") ? JSON.stringify(preview, null, 2) : preview.source,
     );
+    return;
+  }
+
+  if (command === "log") {
+    const [id] = rest;
+    if (!id) {
+      throw new Error("Usage: bun run lab log <id> [-n <limit>]");
+    }
+    const limitRaw = flags.get("limit");
+    const limit = limitRaw ? Number(limitRaw) : undefined;
+    if (isRemote(flags)) {
+      const suffix = limit ? `?limit=${encodeURIComponent(String(limit))}` : "";
+      const payload = await remoteRequest<{
+        previewId: string;
+        currentVersion: number;
+        versions: PreviewRevisionSummary[];
+      }>(
+        flags,
+        "GET",
+        `/api/lab/previews/${encodeURIComponent(id)}/versions${suffix}`,
+      );
+      if (flags.has("json")) {
+        console.log(JSON.stringify(payload, null, 2));
+        return;
+      }
+      for (const revision of payload.versions) {
+        console.log(formatRevision(revision, payload.currentVersion));
+      }
+      return;
+    }
+    const preview = await getPreview(id);
+    const allVersions = await listRevisions(id);
+    const versions = limit ? allVersions.slice(0, limit) : allVersions;
+    if (flags.has("json")) {
+      console.log(
+        JSON.stringify(
+          {
+            previewId: id,
+            currentVersion: preview.version ?? 1,
+            versions,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    for (const revision of versions) {
+      console.log(formatRevision(revision, preview.version ?? 1));
+    }
+    return;
+  }
+
+  if (command === "diff") {
+    const [id, firstRef, secondRef] = rest;
+    if (!id) {
+      throw new Error("Usage: bun run lab diff <id> [from] [to]");
+    }
+    const fromArg = secondRef ? firstRef : firstRef ? firstRef : "";
+    const toArg = secondRef ? secondRef : "HEAD";
+    if (isRemote(flags)) {
+      const params = new URLSearchParams();
+      if (fromArg) params.set("from", fromArg);
+      if (toArg !== "HEAD" || secondRef) params.set("to", toArg);
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      const payload = await remoteRequest<{
+        previewId: string;
+        from: string;
+        to: string;
+        fromRev: string;
+        toRev: string;
+        diff: string;
+        changed: boolean;
+      }>(
+        flags,
+        "GET",
+        `/api/lab/previews/${encodeURIComponent(id)}/diff${suffix}`,
+      );
+      if (flags.has("json")) {
+        console.log(JSON.stringify(payload, null, 2));
+        return;
+      }
+      console.log(payload.diff || "No changes.");
+      return;
+    }
+    const preview = await getPreview(id);
+    const toRev = await getRevision(id, toArg);
+    const payload =
+      !fromArg && (preview.version ?? 1) <= 1
+        ? {
+            previewId: id,
+            from: `v${toRev.version}`,
+            to: `v${toRev.version}`,
+            fromRev: toRev.rev,
+            toRev: toRev.rev,
+            diff: "",
+            changed: false,
+          }
+        : (() => null)();
+    if (payload) {
+      console.log(
+        flags.has("json") ? JSON.stringify(payload, null, 2) : "No changes.",
+      );
+      return;
+    }
+    const fromRev = await getRevision(id, fromArg || "HEAD~1");
+    const diff = unifiedDiff(fromRev.source, toRev.source, {
+      fromLabel: `${id}@v${fromRev.version} (${fromRev.rev})`,
+      toLabel: `${id}@v${toRev.version} (${toRev.rev})`,
+    });
+    const out = {
+      previewId: id,
+      from: `v${fromRev.version}`,
+      to: `v${toRev.version}`,
+      fromRev: fromRev.rev,
+      toRev: toRev.rev,
+      diff,
+      changed: diff.length > 0,
+    };
+    if (flags.has("json")) {
+      console.log(JSON.stringify(out, null, 2));
+      return;
+    }
+    console.log(diff || "No changes.");
+    return;
+  }
+
+  if (command === "restore" || command === "revert") {
+    const [id, ref] = rest;
+    if (!id || !ref) {
+      throw new Error("Usage: bun run lab restore <id> <ref> [-m <msg>]");
+    }
+    const message = flags.get("message");
+    if (isRemote(flags)) {
+      const preview = (
+        await remoteRequest<{ preview: RemotePreview }>(
+          flags,
+          "POST",
+          `/api/lab/previews/${encodeURIComponent(id)}/restore`,
+          { ref, message },
+        )
+      ).preview;
+      printRecord(preview, `Restored v${preview.version ?? 1}`, flags);
+      return;
+    }
+    const preview = await restoreRevision(id, ref, { message });
+    const file = `previews/${preview.id}.tsx`;
+    if (flags.has("json")) {
+      console.log(
+        JSON.stringify(
+          { ...preview, file, url: previewUrl(preview.id, flags) },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    console.log(`Restored ${file} as v${preview.version ?? 1}`);
+    console.log(`Open ${previewUrl(preview.id, flags)}`);
+    return;
+  }
+
+  if (command === "save" || command === "unsave") {
+    const [id] = rest;
+    if (!id) {
+      throw new Error(`Usage: bun run lab ${command} <id>`);
+    }
+    const targetSaved = command === "save";
+    if (isRemote(flags)) {
+      const preview = (
+        await remoteRequest<{ preview: RemotePreview }>(
+          flags,
+          "POST",
+          `/api/lab/previews/${encodeURIComponent(id)}/${command}`,
+        )
+      ).preview;
+      printRecord(preview, targetSaved ? "Saved" : "Unsaved", flags);
+      return;
+    }
+    const preview = await setSaved(id, targetSaved);
+    const file = `previews/${preview.id}.tsx`;
+    if (flags.has("json")) {
+      console.log(
+        JSON.stringify(
+          { ...preview, file, url: previewUrl(preview.id, flags) },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    console.log(`${targetSaved ? "Saved" : "Unsaved"} ${file}`);
+    return;
+  }
+
+  if (command === "prune") {
+    const daysRaw = flags.get("days");
+    const days = daysRaw ? Number(daysRaw) : undefined;
+    const dryRun = flags.has("dry-run");
+    if (isRemote(flags)) {
+      const result = await remoteRequest<PruneResult>(
+        flags,
+        "POST",
+        "/api/lab/prune",
+        { days, dryRun },
+      );
+      if (flags.has("json")) {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      if (result.deleted.length === 0) {
+        console.log(
+          `No unsaved previews older than ${result.olderThanDays} days.`,
+        );
+        return;
+      }
+      const verb = result.dryRun ? "Would delete" : "Deleted";
+      for (const item of result.deleted) {
+        console.log(`${verb} ${item.id}`);
+      }
+      return;
+    }
+    const result = await prunePreviews({ olderThanDays: days, dryRun });
+    if (flags.has("json")) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (result.deleted.length === 0) {
+      console.log(
+        `No unsaved previews older than ${result.olderThanDays} days.`,
+      );
+      return;
+    }
+    const verb = result.dryRun ? "Would delete" : "Deleted";
+    for (const item of result.deleted) {
+      console.log(`${verb} ${item.id}`);
+    }
     return;
   }
 
@@ -372,13 +719,18 @@ async function main(): Promise<void> {
           {
             title,
             tags: flags.get("tags"),
+            saved: flags.has("save") ? true : undefined,
           },
         )
       ).preview;
       printRecord(preview, "Created", flags);
       return;
     }
-    const preview = await createPreview({ title, tags: flags.get("tags") });
+    const preview = await createPreview({
+      title,
+      tags: flags.get("tags"),
+      saved: flags.has("save") ? true : undefined,
+    });
     if (flags.has("json")) {
       console.log(
         JSON.stringify(

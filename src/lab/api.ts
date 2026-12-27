@@ -1,4 +1,8 @@
-import type { PreviewRecord, PreviewSummary } from "./core";
+import type {
+  PreviewRecord,
+  PreviewRevisionSummary,
+  PreviewSummary,
+} from "./core";
 
 export type LabPreview = Omit<PreviewRecord, "ownerId"> & {
   file: string;
@@ -126,6 +130,41 @@ export async function deletePreview(id: string): Promise<LabSummary> {
   const data = await request<{ preview: LabSummary }>(
     `/api/lab/previews/${encodeURIComponent(id)}`,
     { method: "DELETE" },
+  );
+  return data.preview;
+}
+
+export async function fetchPreviewVersions(id: string): Promise<{
+  previewId: string;
+  currentVersion: number;
+  versions: PreviewRevisionSummary[];
+}> {
+  return request(`/api/lab/previews/${encodeURIComponent(id)}/versions`);
+}
+
+export async function restorePreviewVersion(
+  id: string,
+  ref: string,
+  message?: string,
+): Promise<LabPreview> {
+  const data = await request<{ preview: LabPreview }>(
+    `/api/lab/previews/${encodeURIComponent(id)}/restore`,
+    {
+      method: "POST",
+      body: JSON.stringify({ ref, message }),
+    },
+  );
+  return data.preview;
+}
+
+export async function setPreviewSaved(
+  id: string,
+  saved: boolean,
+): Promise<LabPreview> {
+  const action = saved ? "save" : "unsave";
+  const data = await request<{ preview: LabPreview }>(
+    `/api/lab/previews/${encodeURIComponent(id)}/${action}`,
+    { method: "POST" },
   );
   return data.preview;
 }

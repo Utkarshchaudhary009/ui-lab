@@ -11,7 +11,25 @@ export type PreviewFilters = {
   query: string;
   tags: string[];
   mine: boolean;
+  saved?: boolean | undefined;
 };
+
+function parseOptionalBoolean(
+  raw: string | null,
+  field: string,
+): boolean | undefined {
+  if (raw === null || raw.trim() === "") {
+    return undefined;
+  }
+  const value = raw.trim().toLowerCase();
+  if (value === "true" || value === "1") {
+    return true;
+  }
+  if (value === "false" || value === "0") {
+    return false;
+  }
+  throw new LabError(`${field} must be true or false`, 400);
+}
 
 export function parsePreviewFilters(
   searchParams: URLSearchParams,
@@ -20,17 +38,13 @@ export function parsePreviewFilters(
   const tags = normalizeTags(
     [...searchParams.getAll("tag"), ...searchParams.getAll("tags")].join(","),
   );
-  const mineValue = searchParams.get("mine");
-  let mine = false;
-  if (mineValue !== null && mineValue.trim() !== "") {
-    const value = mineValue.trim().toLowerCase();
-    if (value === "true" || value === "1") {
-      mine = true;
-    } else if (value !== "false" && value !== "0") {
-      throw new LabError("mine must be true or false", 400);
-    }
+  const mine = parseOptionalBoolean(searchParams.get("mine"), "mine") ?? false;
+  const saved = parseOptionalBoolean(searchParams.get("saved"), "saved");
+  const filters: PreviewFilters = { query, tags, mine };
+  if (saved !== undefined) {
+    filters.saved = saved;
   }
-  return { query, tags, mine };
+  return filters;
 }
 
 export function filterPreviewsByTags<T extends Pick<SearchablePreview, "tags">>(
@@ -46,7 +60,10 @@ export function filterPreviewsByTags<T extends Pick<SearchablePreview, "tags">>(
 }
 
 export function applyPreviewFilters<
-  T extends SearchablePreview & { ownerId?: string | undefined },
+  T extends SearchablePreview & {
+    ownerId?: string | undefined;
+    saved?: boolean | undefined;
+  },
 >(
   entries: T[],
   filters: PreviewFilters,
@@ -58,6 +75,9 @@ export function applyPreviewFilters<
       throw new LabError("Sign in required", 401);
     }
     result = result.filter((entry) => entry.ownerId === options.userId);
+  }
+  if (filters.saved !== undefined) {
+    result = result.filter((entry) => Boolean(entry.saved) === filters.saved);
   }
   return filterPreviews(
     filterPreviewsByTags(result, filters.tags),

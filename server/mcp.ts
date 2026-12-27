@@ -11,7 +11,7 @@ import type {
 import type { PreviewStore } from "./github-store.js";
 
 const SERVER_INSTRUCTIONS =
-  "UI Lab publishes throwaway React UI previews and returns live URLs. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. To publish, call publish_preview, then reply to the user with the returned url (and embedUrl when they want it standalone). Use update_preview with the same id to revise, list_previews to search/filter your visible previews by query, tags, or ownership, and delete_preview to clean up experiments.";
+  "UI Lab publishes React UI previews and returns live URLs with simple Git-like versioning. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. Every update creates a revision (v1, v2, ...) you can inspect with list_versions, compare with diff_preview, and roll back with restore_preview. Previews are unsaved by default and auto-deleted after 30 days unless pinned with set_saved.";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -89,6 +89,10 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
             "Only previews carrying all these tags (array or comma-separated string)",
           ),
         mine: z.boolean().optional().describe("Only previews you own"),
+        saved: z
+          .boolean()
+          .optional()
+          .describe("Filter by saved (true) or unsaved (false)"),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -106,6 +110,9 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
       }
       if (args.mine) {
         params.set("mine", "true");
+      }
+      if (args.saved !== undefined) {
+        params.set("saved", String(args.saved));
       }
       const suffix = params.size > 0 ? `?${params.toString()}` : "";
       return resultFor(await callApi("GET", `/api/lab/previews${suffix}`));
@@ -152,6 +159,16 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
           .union([z.string(), z.array(z.string())])
           .optional()
           .describe("Tags as an array or comma-separated string"),
+        message: z
+          .string()
+          .optional()
+          .describe("Short commit-like message describing this version"),
+        saved: z
+          .boolean()
+          .optional()
+          .describe(
+            "Keep this preview indefinitely (skip 30-day auto-cleanup)",
+          ),
       },
       annotations: {
         readOnlyHint: false,
@@ -168,6 +185,8 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
         description: args.description,
         tags: args.tags,
         id: id || undefined,
+        message: args.message,
+        saved: args.saved,
       };
       if (id) {
         const updated = await callApi(
@@ -195,6 +214,8 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
         description: z.string().optional(),
         tags: z.union([z.string(), z.array(z.string())]).optional(),
         source: z.string().optional(),
+        message: z.string().optional(),
+        saved: z.boolean().optional(),
       },
       annotations: {
         readOnlyHint: false,
@@ -270,6 +291,145 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
         embedUrl,
       });
     },
+  );
+
+  server.registerTool(
+    "list_versions",
+    {
+      title: "List preview versions",
+      description:
+        "Show the Git-like revision history (newest first) for a preview.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Max revisions to return"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id, limit }) => {
+      const suffix = limit ? `?limit=${limit}` : "";
+      return resultFor(
+        await callApi(
+          "GET",
+          `/api/lab/previews/${encodeURIComponent(id)}/versions${suffix}`,
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    "diff_preview",
+    {
+      title: "Diff preview versions",
+      description:
+        "Return a unified diff between two revisions of a preview. Defaults to HEAD~1 vs HEAD.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        from: z
+          .string()
+          .optional()
+          .describe("Base ref (HEAD~1, v1, 1, or hash prefix)"),
+        to: z.string().optional().describe("Target ref (defaults to HEAD)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id, from, to }) => {
+      const params = new URLSearchParams();
+      if (from) params.set("from", from);
+      if (to) params.set("to", to);
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      return resultFor(
+        await callApi(
+          "GET",
+          `/api/lab/previews/${encodeURIComponent(id)}/diff${suffix}`,
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    "restore_preview",
+    {
+      title: "Restore preview version",
+      description:
+        "Restore a previous revision non-destructively by creating a new revision with its contents.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        ref: z
+          .string()
+          .min(1)
+          .describe("Revision ref (HEAD~1, v1, 1, or hash prefix)"),
+        message: z.string().optional().describe("Optional restore message"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ id, ref, message }) =>
+      resultFor(
+        await callApi(
+          "POST",
+          `/api/lab/previews/${encodeURIComponent(id)}/restore`,
+          { ref, message },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "set_saved",
+    {
+      title: "Save or unsave preview",
+      description:
+        "Pin a preview (saved=true) so 30-day automatic cleanup never deletes it, or unpin it (saved=false).",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        saved: z
+          .boolean()
+          .describe("true to keep forever, false to allow 30-day cleanup"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ id, saved }) =>
+      resultFor(
+        await callApi(
+          "POST",
+          `/api/lab/previews/${encodeURIComponent(id)}/${saved ? "save" : "unsave"}`,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "prune_previews",
+    {
+      title: "Prune old unsaved previews",
+      description:
+        "Delete your unsaved previews older than `days` (default 30). Saved previews are never deleted.",
+      inputSchema: {
+        days: z.number().int().min(1).max(3650).optional(),
+        dryRun: z.boolean().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ days, dryRun }) =>
+      resultFor(await callApi("POST", "/api/lab/prune", { days, dryRun })),
   );
 
   return server;

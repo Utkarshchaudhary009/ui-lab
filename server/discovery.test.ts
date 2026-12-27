@@ -37,6 +37,13 @@ describe("discovery documents", () => {
       expect.arrayContaining([
         "/api/lab/previews",
         "/api/lab/previews/{id}",
+        "/api/lab/previews/{id}/versions",
+        "/api/lab/previews/{id}/versions/{ref}",
+        "/api/lab/previews/{id}/diff",
+        "/api/lab/previews/{id}/restore",
+        "/api/lab/previews/{id}/save",
+        "/api/lab/previews/{id}/unsave",
+        "/api/lab/prune",
         "/api/lab/keys",
         "/api/lab/keys/{id}",
         "/api/mcp",
@@ -56,6 +63,7 @@ describe("discovery documents", () => {
       "tag",
       "tags",
       "mine",
+      "saved",
     ]);
   });
 

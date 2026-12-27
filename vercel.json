@@ -4,6 +4,12 @@
   "installCommand": "bun install --frozen-lockfile",
   "buildCommand": "bun run build",
   "trailingSlash": false,
+  "crons": [
+    {
+      "path": "/api/lab/cron/prune",
+      "schedule": "0 3 * * *"
+    }
+  ],
   "git": {
     "deploymentEnabled": {
       "lab-data": false

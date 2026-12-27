@@ -115,6 +115,14 @@ export function openApiDocument(origin: string) {
               description:
                 "Only previews owned by the authenticated caller. Requires authentication.",
             },
+            {
+              name: "saved",
+              in: "query",
+              required: false,
+              schema: { type: "boolean" },
+              description:
+                "Filter to saved (true) or unsaved (false) previews.",
+            },
           ],
           responses: {
             "200": {
@@ -274,6 +282,343 @@ export function openApiDocument(origin: string) {
             "401": { $ref: "#/components/responses/Unauthorized" },
             "403": { $ref: "#/components/responses/Forbidden" },
             "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/versions": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        get: {
+          operationId: "listPreviewVersions",
+          tags: ["previews"],
+          summary: "List preview revision history (newest first)",
+          parameters: [
+            {
+              name: "limit",
+              in: "query",
+              required: false,
+              schema: { type: "integer", minimum: 1, maximum: 100 },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Revision summaries",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["previewId", "currentVersion", "versions"],
+                    properties: {
+                      previewId: { type: "string" },
+                      currentVersion: { type: "integer" },
+                      versions: {
+                        type: "array",
+                        items: {
+                          $ref: "#/components/schemas/PreviewRevisionSummary",
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/versions/{ref}": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+          {
+            name: "ref",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "HEAD, HEAD~1, v1, 1, or short hash prefix",
+          },
+        ],
+        get: {
+          operationId: "getPreviewVersion",
+          tags: ["previews"],
+          summary: "Get one preview revision including source",
+          responses: {
+            "200": {
+              description: "Preview revision",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["revision"],
+                    properties: {
+                      revision: {
+                        $ref: "#/components/schemas/PreviewRevision",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/diff": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        get: {
+          operationId: "diffPreview",
+          tags: ["previews"],
+          summary: "Unified diff between two revisions (defaults HEAD~1..HEAD)",
+          parameters: [
+            {
+              name: "from",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+            },
+            {
+              name: "to",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Unified diff result",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["previewId", "from", "to", "diff", "changed"],
+                    properties: {
+                      previewId: { type: "string" },
+                      from: { type: "string" },
+                      to: { type: "string" },
+                      fromRev: { type: "string" },
+                      toRev: { type: "string" },
+                      diff: { type: "string" },
+                      changed: { type: "boolean" },
+                    },
+                  },
+                },
+              },
+            },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/restore": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        post: {
+          operationId: "restorePreviewVersion",
+          tags: ["previews"],
+          summary: "Restore an older revision by creating a new revision",
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["ref"],
+                  properties: {
+                    ref: { type: "string" },
+                    message: { type: "string", maxLength: 120 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Restored preview",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["preview"],
+                    properties: {
+                      preview: { $ref: "#/components/schemas/Preview" },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": { $ref: "#/components/responses/Forbidden" },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/save": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        post: {
+          operationId: "savePreview",
+          tags: ["previews"],
+          summary: "Mark a preview as saved so 30-day auto-cleanup skips it",
+          security: [{ bearerAuth: [] }],
+          responses: {
+            "200": {
+              description: "Saved preview",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["preview"],
+                    properties: {
+                      preview: { $ref: "#/components/schemas/Preview" },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": { $ref: "#/components/responses/Forbidden" },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+        delete: {
+          operationId: "unsavePreviewByDelete",
+          tags: ["previews"],
+          summary: "Mark a preview as unsaved",
+          security: [{ bearerAuth: [] }],
+          responses: {
+            "200": {
+              description: "Unsaved preview",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["preview"],
+                    properties: {
+                      preview: { $ref: "#/components/schemas/Preview" },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": { $ref: "#/components/responses/Forbidden" },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/previews/{id}/unsave": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        post: {
+          operationId: "unsavePreview",
+          tags: ["previews"],
+          summary:
+            "Mark a preview as unsaved so 30-day auto-cleanup can delete it",
+          security: [{ bearerAuth: [] }],
+          responses: {
+            "200": {
+              description: "Unsaved preview",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["preview"],
+                    properties: {
+                      preview: { $ref: "#/components/schemas/Preview" },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": { $ref: "#/components/responses/Forbidden" },
+            "404": { $ref: "#/components/responses/NotFound" },
+          },
+        },
+      },
+      "/api/lab/prune": {
+        post: {
+          operationId: "prunePreviews",
+          tags: ["previews"],
+          summary:
+            "Delete caller's unsaved previews older than N days (default 30)",
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    days: {
+                      type: "integer",
+                      minimum: 1,
+                      maximum: 3650,
+                      default: 30,
+                    },
+                    dryRun: { type: "boolean", default: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Prune report",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["cutoff", "olderThanDays", "dryRun", "deleted"],
+                    properties: {
+                      cutoff: { type: "string", format: "date-time" },
+                      olderThanDays: { type: "integer" },
+                      dryRun: { type: "boolean" },
+                      deleted: {
+                        type: "array",
+                        items: { $ref: "#/components/schemas/PreviewSummary" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
           },
         },
       },
@@ -437,7 +782,41 @@ export function openApiDocument(origin: string) {
               example: `${base}/p/pricing-card`,
             },
             canManage: { type: "boolean" },
+            version: { type: "integer" },
+            saved: { type: "boolean" },
+            savedAt: { type: "string", format: "date-time" },
           },
+        },
+        PreviewRevisionSummary: {
+          type: "object",
+          required: [
+            "previewId",
+            "version",
+            "rev",
+            "title",
+            "tags",
+            "createdAt",
+          ],
+          properties: {
+            previewId: { type: "string" },
+            version: { type: "integer" },
+            rev: { type: "string", example: "a1b2c3d" },
+            title: { type: "string" },
+            description: { type: "string" },
+            tags: { type: "array", items: { type: "string" } },
+            message: { type: "string" },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        PreviewRevision: {
+          allOf: [
+            { $ref: "#/components/schemas/PreviewRevisionSummary" },
+            {
+              type: "object",
+              required: ["source"],
+              properties: { source: { type: "string" } },
+            },
+          ],
         },
         Preview: {
           allOf: [
