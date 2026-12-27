@@ -8,26 +8,49 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
+  buildRevision,
+  capRevisions,
+  hasContentChanged,
+  normalizeSavedFlag,
+  type PruneOptions,
+  planPrune,
+  withBaselineRevision,
+} from "../server/store-records.ts";
+import {
   extractTags,
   LabError,
   normalizeDescription,
+  normalizeMessage,
   normalizeSource,
   normalizeTags,
   normalizeTitle,
   PREVIEW_ID_PATTERN,
   type PreviewMetadata,
   type PreviewRecord,
+  type PreviewRevision,
+  type PreviewRevisionSummary,
   type PreviewSummary,
+  type PruneResult,
   parsePreviewMeta,
   previewFile,
   renameSourceTitle,
+  resolveRevisionRef,
   templateFor,
+  toRevisionSummary,
   toSummary,
   validateId,
 } from "../src/lab/core.ts";
 import { slugify } from "../src/lab/text.ts";
 
-export type { PreviewMetadata, PreviewRecord, PreviewSummary };
+export type {
+  PreviewMetadata,
+  PreviewRecord,
+  PreviewRevision,
+  PreviewRevisionSummary,
+  PreviewSummary,
+  PruneOptions,
+  PruneResult,
+};
 export {
   extractTags,
   LabError,
@@ -42,6 +65,59 @@ export {
 };
 
 export const PREVIEWS_DIR = path.resolve(import.meta.dirname, "..", "previews");
+
+type LocalPreviewState = {
+  version: number;
+  saved?: boolean;
+  savedAt?: string;
+  revisions: PreviewRevision[];
+};
+
+function metaDir(dir: string): string {
+  return path.join(dir, ".ui-lab");
+}
+
+function metaPath(id: string, dir: string): string {
+  validateId(id);
+  return path.join(metaDir(dir), `${id}.json`);
+}
+
+async function readLocalState(
+  id: string,
+  dir: string,
+): Promise<LocalPreviewState | null> {
+  try {
+    const raw = await readFile(metaPath(id, dir), "utf8");
+    const parsed = JSON.parse(raw) as Partial<LocalPreviewState>;
+    return {
+      version: typeof parsed.version === "number" ? parsed.version : 1,
+      saved: typeof parsed.saved === "boolean" ? parsed.saved : false,
+      savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : undefined,
+      revisions: Array.isArray(parsed.revisions) ? parsed.revisions : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeLocalState(
+  id: string,
+  state: LocalPreviewState,
+  dir: string,
+): Promise<void> {
+  await mkdir(metaDir(dir), { recursive: true });
+  await writeFile(
+    metaPath(id, dir),
+    `${JSON.stringify(state, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+async function removeLocalState(id: string, dir: string): Promise<void> {
+  try {
+    await unlink(metaPath(id, dir));
+  } catch {}
+}
 
 export function previewPath(id: string, dir: string = PREVIEWS_DIR): string {
   validateId(id);
@@ -80,17 +156,99 @@ async function readRecord(
   }
   const meta = parsePreviewMeta(source, id);
   const timestamps = await fileTimestamps(file);
+  const state = await readLocalState(id, dir);
   const record: PreviewRecord = {
     id,
     title: meta.title,
     tags: meta.tags,
     source,
     ...timestamps,
+    version: state?.version ?? 1,
+    saved: state?.saved === true,
   };
+  if (state?.saved && state.savedAt) {
+    record.savedAt = state.savedAt;
+  }
   if (meta.description) {
     record.description = meta.description;
   }
   return record;
+}
+
+async function recordInitialState(
+  record: PreviewRecord,
+  options: { message?: string; saved?: boolean },
+  dir: string,
+): Promise<void> {
+  const now = record.updatedAt;
+  const saved = options.saved === true;
+  const initial = buildRevision(record, 1, {
+    message: options.message ?? "Initial version",
+    createdAt: now,
+  });
+  await writeLocalState(
+    record.id,
+    {
+      version: 1,
+      saved,
+      ...(saved ? { savedAt: now } : {}),
+      revisions: [initial],
+    },
+    dir,
+  );
+}
+
+async function recordNextRevision(
+  prev: PreviewRecord,
+  next: PreviewRecord,
+  options: { message?: string; saved?: boolean },
+  dir: string,
+): Promise<void> {
+  const existingState = await readLocalState(prev.id, dir);
+  const existingRevs = withBaselineRevision(
+    prev,
+    existingState?.revisions ?? [],
+  );
+  const changed = hasContentChanged(prev, next);
+  const message = options.message;
+  const saved =
+    options.saved !== undefined ? options.saved : existingState?.saved === true;
+  const now = new Date().toISOString();
+  const savedAt = saved
+    ? existingState?.saved && existingState.savedAt
+      ? existingState.savedAt
+      : now
+    : undefined;
+  if (!changed && !message) {
+    if (options.saved !== undefined) {
+      await writeLocalState(
+        prev.id,
+        {
+          version: existingState?.version ?? prev.version ?? 1,
+          saved,
+          ...(savedAt ? { savedAt } : {}),
+          revisions: existingRevs,
+        },
+        dir,
+      );
+    }
+    return;
+  }
+  const nextVersion = (existingState?.version ?? prev.version ?? 1) + 1;
+  const rev = buildRevision(next, nextVersion, {
+    message,
+    createdAt: now,
+  });
+  await writeLocalState(
+    prev.id,
+    {
+      version: nextVersion,
+      saved,
+      ...(savedAt ? { savedAt } : {}),
+      revisions: capRevisions([...existingRevs, rev]),
+    },
+    dir,
+  );
 }
 
 export async function getPreview(
@@ -164,12 +322,16 @@ export async function createPreview(
     description?: unknown;
     source?: unknown;
     id?: unknown;
+    message?: unknown;
+    saved?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewSummary> {
   const hasSource = input.source !== undefined;
   const source = hasSource ? normalizeSource(input.source) : undefined;
   const explicitId = input.id !== undefined ? validateId(input.id) : undefined;
+  const message = normalizeMessage(input.message);
+  const saved = normalizeSavedFlag(input.saved);
   const meta =
     source !== undefined
       ? parsePreviewMeta(source, explicitId ?? "preview")
@@ -193,6 +355,8 @@ export async function createPreview(
     }
     return templateFor(candidate, title, tags, description);
   });
+  const created = await readRecord(id, dir);
+  await recordInitialState(created, { message, saved }, dir);
   return toSummary(await readRecord(id, dir));
 }
 
@@ -203,11 +367,15 @@ export async function publishPreview(
     description?: unknown;
     tags?: unknown;
     source: unknown;
+    message?: unknown;
+    saved?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewRecord> {
   const source = normalizeSource(input.source);
   const explicitId = input.id !== undefined ? validateId(input.id) : undefined;
+  const message = normalizeMessage(input.message);
+  const saved = normalizeSavedFlag(input.saved);
   const currentId =
     explicitId ??
     slugify(
@@ -233,10 +401,15 @@ export async function publishPreview(
     }
   }
   if (exists) {
+    const prev = await readRecord(currentId, dir);
     await writeFile(target, nextSource, "utf8");
+    const next = await readRecord(currentId, dir);
+    await recordNextRevision(prev, next, { message, saved }, dir);
     return readRecord(currentId, dir);
   }
   const { id } = await writeNewPreview(currentId, dir, () => nextSource);
+  const created = await readRecord(id, dir);
+  await recordInitialState(created, { message, saved }, dir);
   return readRecord(id, dir);
 }
 
@@ -264,6 +437,8 @@ export async function updatePreview(
     description?: unknown;
     tags?: unknown;
     source?: unknown;
+    message?: unknown;
+    saved?: unknown;
   },
   dir: string = PREVIEWS_DIR,
 ): Promise<PreviewRecord> {
@@ -272,6 +447,8 @@ export async function updatePreview(
   }
   validateId(id);
   const existing = await readRecord(id, dir);
+  const message = normalizeMessage(input.message);
+  const saved = normalizeSavedFlag(input.saved);
   const offset =
     input.source !== undefined
       ? normalizeSource(input.source)
@@ -287,6 +464,8 @@ export async function updatePreview(
     normalizeTags(input.tags);
   }
   await writeFile(previewPath(id, dir), nextSource, "utf8");
+  const next = await readRecord(id, dir);
+  await recordNextRevision(existing, next, { message, saved }, dir);
   return readRecord(id, dir);
 }
 
@@ -299,6 +478,7 @@ export async function deletePreview(
   }
   const record = await readRecord(id, dir);
   await unlink(previewPath(id, dir));
+  await removeLocalState(id, dir);
   return toSummary(record);
 }
 
@@ -317,16 +497,145 @@ export async function renamePreview(
   const updated = renameSourceTitle(record.source, title);
   if (base === id) {
     await writeFile(oldPath, updated, "utf8");
-    return toSummary({
-      ...record,
-      title,
-      tags: extractTags(updated),
-      source: updated,
-    });
+    const next = await readRecord(id, dir);
+    await recordNextRevision(
+      record,
+      next,
+      { message: `Rename to ${title}` },
+      dir,
+    );
+    return toSummary(await readRecord(id, dir));
   }
+  const oldState = await readLocalState(id, dir);
   const { id: nextId } = await writeNewPreview(base, dir, () => updated);
   await unlink(oldPath);
+  await removeLocalState(id, dir);
+  const nextRecord = await readRecord(nextId, dir);
+  const oldRevs = withBaselineRevision(record, oldState?.revisions ?? []).map(
+    (rev) => ({ ...rev, previewId: nextId }),
+  );
+  const nextVersion = (oldState?.version ?? record.version ?? 1) + 1;
+  const rev = buildRevision(nextRecord, nextVersion, {
+    message: `Rename to ${title}`,
+    createdAt: new Date().toISOString(),
+  });
+  await writeLocalState(
+    nextId,
+    {
+      version: nextVersion,
+      saved: oldState?.saved === true,
+      ...(oldState?.saved && oldState.savedAt
+        ? { savedAt: oldState.savedAt }
+        : {}),
+      revisions: capRevisions([...oldRevs, rev]),
+    },
+    dir,
+  );
   return toSummary(await readRecord(nextId, dir));
+}
+
+export async function listRevisions(
+  id: unknown,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRevisionSummary[]> {
+  if (typeof id !== "string") {
+    throw new LabError("Preview id is required", 400);
+  }
+  const record = await readRecord(id, dir);
+  const state = await readLocalState(id, dir);
+  return withBaselineRevision(record, state?.revisions ?? [])
+    .sort((a, b) => b.version - a.version)
+    .map(toRevisionSummary);
+}
+
+export async function getRevision(
+  id: unknown,
+  ref: unknown,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRevision> {
+  if (typeof id !== "string") {
+    throw new LabError("Preview id is required", 400);
+  }
+  if (typeof ref !== "string") {
+    throw new LabError("Revision reference is required", 400);
+  }
+  const record = await readRecord(id, dir);
+  const state = await readLocalState(id, dir);
+  const revisions = withBaselineRevision(record, state?.revisions ?? []);
+  return resolveRevisionRef(ref, revisions, record.version ?? 1);
+}
+
+export async function restoreRevision(
+  id: unknown,
+  ref: unknown,
+  options: { message?: unknown } = {},
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRecord> {
+  const target = await getRevision(id, ref, dir);
+  const message =
+    normalizeMessage(options.message) ?? `Restore v${target.version}`;
+  return updatePreview(
+    id,
+    {
+      source: target.source,
+      message,
+    },
+    dir,
+  );
+}
+
+export async function setSaved(
+  id: unknown,
+  saved: boolean,
+  dir: string = PREVIEWS_DIR,
+): Promise<PreviewRecord> {
+  if (typeof id !== "string") {
+    throw new LabError("Preview id is required", 400);
+  }
+  validateId(id);
+  const record = await readRecord(id, dir);
+  const state = await readLocalState(id, dir);
+  const revisions = withBaselineRevision(record, state?.revisions ?? []);
+  const now = new Date().toISOString();
+  const savedAt = saved
+    ? state?.saved && state.savedAt
+      ? state.savedAt
+      : now
+    : undefined;
+  await writeLocalState(
+    id,
+    {
+      version: state?.version ?? record.version ?? 1,
+      saved,
+      ...(savedAt ? { savedAt } : {}),
+      revisions,
+    },
+    dir,
+  );
+  return readRecord(id, dir);
+}
+
+export async function prunePreviews(
+  options: PruneOptions = {},
+  dir: string = PREVIEWS_DIR,
+): Promise<PruneResult> {
+  const summaries = await listPreviews(dir);
+  const records = await Promise.all(
+    summaries.map((item) => readRecord(item.id, dir)),
+  );
+  const plan = planPrune(records, options);
+  if (!plan.dryRun) {
+    for (const target of plan.targets) {
+      await unlink(previewPath(target.id, dir));
+      await removeLocalState(target.id, dir);
+    }
+  }
+  return {
+    cutoff: plan.cutoff,
+    olderThanDays: plan.olderThanDays,
+    dryRun: plan.dryRun,
+    deleted: plan.targets.map(toSummary),
+  };
 }
 
 export { previewFile };

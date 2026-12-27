@@ -4,12 +4,46 @@
   "installCommand": "bun install --frozen-lockfile",
   "buildCommand": "bun run build",
   "trailingSlash": false,
+  "crons": [
+    {
+      "path": "/api/lab/cron/prune",
+      "schedule": "0 3 * * *"
+    }
+  ],
   "git": {
     "deploymentEnabled": {
       "lab-data": false
     }
   },
   "rewrites": [
+    {
+      "source": "/api/lab/prune",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/prune"
+    },
+    {
+      "source": "/api/lab/previews/:id/versions",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/versions"
+    },
+    {
+      "source": "/api/lab/previews/:id/versions/:ref",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/versions/:ref"
+    },
+    {
+      "source": "/api/lab/previews/:id/diff",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/diff"
+    },
+    {
+      "source": "/api/lab/previews/:id/restore",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/restore"
+    },
+    {
+      "source": "/api/lab/previews/:id/save",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/save"
+    },
+    {
+      "source": "/api/lab/previews/:id/unsave",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/unsave"
+    },
     {
       "source": "/openapi.json",
       "destination": "/api/discovery?kind=openapi"

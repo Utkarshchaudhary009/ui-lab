@@ -1,5 +1,6 @@
+import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LabError } from "../src/lab/core.js";
+import { DEFAULT_RETENTION_DAYS, LabError } from "../src/lab/core.js";
 import {
   createAgentKeyAuthenticate,
   createAgentKeyService,
@@ -134,6 +135,14 @@ export async function serveLabRequest(
   }
   const origin = originFromRequest(req);
   const url = new URL(req.url ?? "/", origin);
+  const labPathOverride = url.searchParams.get("__lab_path");
+  if (
+    labPathOverride?.startsWith("/api/lab/") &&
+    !labPathOverride.includes("..")
+  ) {
+    url.pathname = labPathOverride;
+    url.searchParams.delete("__lab_path");
+  }
   if (discoveryKindForPath(url.pathname)) {
     await serveDiscoveryRequest(req, res);
     return;
@@ -196,6 +205,64 @@ export async function serveLabRequest(
           origin,
         });
     sendJson(res, result.status, result.body);
+  } catch (error) {
+    if (error instanceof LabError) {
+      sendJson(res, error.status, { error: error.message });
+      return;
+    }
+    const message = error instanceof Error ? error.message : "Unexpected error";
+    sendJson(res, 500, { error: message });
+  }
+}
+
+function bearerMatchesSecret(
+  authorization: string | undefined,
+  secret: string,
+): boolean {
+  if (!authorization) {
+    return false;
+  }
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
+  const provided = match?.[1];
+  if (!provided) {
+    return false;
+  }
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(secret, "utf8");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return timingSafeEqual(a, b);
+}
+
+export async function serveCronPrune(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "POST") {
+    sendJson(res, 405, { error: "Method not allowed" });
+    return;
+  }
+  const secret = process.env.CRON_SECRET?.trim();
+  if (!secret) {
+    sendJson(res, 503, { error: "CRON_SECRET is not configured" });
+    return;
+  }
+  const authorization =
+    typeof req.headers.authorization === "string"
+      ? req.headers.authorization
+      : undefined;
+  if (!bearerMatchesSecret(authorization, secret)) {
+    sendJson(res, 401, { error: "Unauthorized" });
+    return;
+  }
+  try {
+    const store = storeFromEnv();
+    const result = await store.prune({
+      olderThanDays: DEFAULT_RETENTION_DAYS,
+    });
+    sendJson(res, 200, result);
   } catch (error) {
     if (error instanceof LabError) {
       sendJson(res, error.status, { error: error.message });

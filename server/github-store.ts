@@ -1,29 +1,41 @@
 import {
   LabError,
+  normalizeMessage,
   PREVIEW_ID_PATTERN,
   type PreviewRecord,
+  type PreviewRevision,
   previewFile,
+  resolveRevisionRef,
+  toRevisionSummary,
   toSummary,
   validateId,
 } from "../src/lab/core.js";
 import {
+  applySavedFlag,
   baseIdForTitle,
+  buildRevision,
+  capRevisions,
   conflictId,
   finalizeCreate,
   type PreviewStore,
+  planPrune,
   prepareCreate,
-  updateRecordFor,
+  updateRecordWithRevision,
+  withBaselineRevision,
 } from "./store-records.js";
 
 export type {
   CreateInput,
   PreviewStore,
+  PruneOptions,
+  RestoreInput,
   UpdateInput,
 } from "./store-records.js";
 
 type StoredState = {
   version: 1;
   previews: Record<string, PreviewRecord>;
+  revisions: Record<string, PreviewRevision[]>;
 };
 
 export type GitHubStoreConfig = {
@@ -35,7 +47,7 @@ export type GitHubStoreConfig = {
 };
 
 function emptyState(): StoredState {
-  return { version: 1, previews: {} };
+  return { version: 1, previews: {}, revisions: {} };
 }
 
 function parseState(raw: string): StoredState {
@@ -54,9 +66,15 @@ function parseState(raw: string): StoredState {
   ) {
     return emptyState();
   }
+  const rawRevisions = (data as { revisions?: unknown }).revisions;
+  const revisions: Record<string, PreviewRevision[]> =
+    typeof rawRevisions === "object" && rawRevisions !== null
+      ? { ...(rawRevisions as Record<string, PreviewRevision[]>) }
+      : {};
   return {
     version: 1,
     previews: { ...(data as StoredState).previews },
+    revisions,
   };
 }
 
@@ -225,8 +243,17 @@ export function createGitHubStore(config: GitHubStoreConfig): PreviewStore {
           );
         }
         const record = finalizeCreate(prepared, id, now);
+        const initial = buildRevision(record, record.version ?? 1, {
+          message: prepared.message ?? "Initial version",
+          authorId: record.ownerId,
+          createdAt: now,
+        });
         return {
-          state: { ...state, previews: { ...state.previews, [id]: record } },
+          state: {
+            ...state,
+            previews: { ...state.previews, [id]: record },
+            revisions: { ...state.revisions, [id]: [initial] },
+          },
           result: record,
         };
       });
@@ -240,9 +267,26 @@ export function createGitHubStore(config: GitHubStoreConfig): PreviewStore {
         if (!existing) {
           throw new LabError(`Preview not found: ${id}`, 404);
         }
-        const record = updateRecordFor(existing, input, now);
+        const { record, revision } = updateRecordWithRevision(
+          existing,
+          input,
+          now,
+        );
+        const nextRevisions = revision
+          ? {
+              ...state.revisions,
+              [id]: capRevisions([
+                ...withBaselineRevision(existing, state.revisions[id] ?? []),
+                revision,
+              ]),
+            }
+          : state.revisions;
         return {
-          state: { ...state, previews: { ...state.previews, [id]: record } },
+          state: {
+            ...state,
+            previews: { ...state.previews, [id]: record },
+            revisions: nextRevisions,
+          },
           result: record,
         };
       });
@@ -257,9 +301,132 @@ export function createGitHubStore(config: GitHubStoreConfig): PreviewStore {
         }
         const previews = { ...state.previews };
         delete previews[id];
+        const revisions = { ...state.revisions };
+        delete revisions[id];
         return {
-          state: { ...state, previews },
+          state: { ...state, previews, revisions },
           result: toSummary(existing),
+        };
+      });
+    },
+
+    async listRevisions(id) {
+      validateId(id);
+      const { state } = await readState();
+      const record = state.previews[id];
+      if (!record) {
+        throw new LabError(`Preview not found: ${id}`, 404);
+      }
+      return withBaselineRevision(record, state.revisions[id] ?? [])
+        .sort((a, b) => b.version - a.version)
+        .map(toRevisionSummary);
+    },
+
+    async getRevision(id, ref) {
+      validateId(id);
+      const { state } = await readState();
+      const record = state.previews[id];
+      if (!record) {
+        throw new LabError(`Preview not found: ${id}`, 404);
+      }
+      const revisions = withBaselineRevision(record, state.revisions[id] ?? []);
+      return resolveRevisionRef(ref, revisions, record.version ?? 1);
+    },
+
+    async restoreRevision(id, ref, options) {
+      validateId(id);
+      const now = new Date().toISOString();
+      return mutate(`lab: restore ${id} ${ref}`, (state) => {
+        const existing = state.previews[id];
+        if (!existing) {
+          throw new LabError(`Preview not found: ${id}`, 404);
+        }
+        const revisions = withBaselineRevision(
+          existing,
+          state.revisions[id] ?? [],
+        );
+        const target = resolveRevisionRef(
+          ref,
+          revisions,
+          existing.version ?? 1,
+        );
+        const message =
+          normalizeMessage(options?.message) ?? `Restore v${target.version}`;
+        const { record, revision } = updateRecordWithRevision(
+          existing,
+          {
+            title: target.title,
+            description: target.description ?? "",
+            tags: target.tags,
+            source: target.source,
+            message,
+            ownerId: options?.ownerId,
+          },
+          now,
+        );
+        const nextRevisions = revision
+          ? {
+              ...state.revisions,
+              [id]: capRevisions([...revisions, revision]),
+            }
+          : state.revisions;
+        return {
+          state: {
+            ...state,
+            previews: { ...state.previews, [id]: record },
+            revisions: nextRevisions,
+          },
+          result: record,
+        };
+      });
+    },
+
+    async setSaved(id, saved) {
+      validateId(id);
+      const now = new Date().toISOString();
+      return mutate(`lab: ${saved ? "save" : "unsave"} ${id}`, (state) => {
+        const existing = state.previews[id];
+        if (!existing) {
+          throw new LabError(`Preview not found: ${id}`, 404);
+        }
+        const record = applySavedFlag(existing, saved, now);
+        return {
+          state: { ...state, previews: { ...state.previews, [id]: record } },
+          result: record,
+        };
+      });
+    },
+
+    async prune(options) {
+      const { state } = await readState();
+      const plan = planPrune(Object.values(state.previews), options);
+      if (plan.dryRun || plan.targets.length === 0) {
+        return {
+          cutoff: plan.cutoff,
+          olderThanDays: plan.olderThanDays,
+          dryRun: plan.dryRun,
+          deleted: plan.targets.map(toSummary),
+        };
+      }
+      return mutate(`lab: prune ${plan.olderThanDays}d`, (latestState) => {
+        const latestPlan = planPrune(
+          Object.values(latestState.previews),
+          options,
+        );
+        const previews = { ...latestState.previews };
+        const revisions = { ...latestState.revisions };
+        for (const target of latestPlan.targets) {
+          delete previews[target.id];
+          delete revisions[target.id];
+        }
+        return {
+          state: { ...latestState, previews, revisions },
+          result: {
+            cutoff: latestPlan.cutoff,
+            olderThanDays: latestPlan.olderThanDays,
+            dryRun: false,
+            deleted: latestPlan.targets.map(toSummary),
+          },
         };
       });
     },

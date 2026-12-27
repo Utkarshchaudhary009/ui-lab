@@ -4,19 +4,26 @@ import {
   deletePreview,
   fetchConfig,
   fetchPreview,
+  fetchPreviewVersions,
   type LabConfig,
   type LabPreview,
+  restorePreviewVersion,
+  setPreviewSaved,
 } from "./api";
 import { useLabAuth } from "./auth";
 import { CopyCommand } from "./copy-command";
+import type { PreviewRevisionSummary } from "./core";
 import {
   ArrowLeftIcon,
+  BookmarkIcon,
   ExpandIcon,
   ExternalIcon,
+  HistoryIcon,
   MonitorIcon,
   PhoneIcon,
   TabletIcon,
   TrashIcon,
+  XIcon,
 } from "./icons";
 import { embedPath } from "./route";
 import { MissingPreview } from "./status-pages";
@@ -46,6 +53,12 @@ export function PreviewPage({ id }: { id: string }) {
   const [viewport, setViewport] = useState<ViewportKey>("full");
   const [loaded, setLoaded] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versions, setVersions] = useState<PreviewRevisionSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [restoringRef, setRestoringRef] = useState<string | null>(null);
+  const [iframeKey, setIframeKey] = useState(0);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const authKey = auth.isLoaded ? (auth.userId ?? "anon") : "loading";
 
@@ -127,6 +140,69 @@ export function PreviewPage({ id }: { id: string }) {
     VIEWPORTS.find((item) => item.key === viewport) ?? VIEWPORTS[3];
   const canManage = !config.requiresAuth || preview.canManage;
 
+  async function handleToggleSaved() {
+    if (!preview) {
+      return;
+    }
+    setSaving(true);
+    setDeleteError(null);
+    try {
+      const updated = await setPreviewSaved(preview.id, !preview.saved);
+      setPreview(updated);
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Could not update save state.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleHistory() {
+    if (!preview) {
+      return;
+    }
+    if (historyOpen) {
+      setHistoryOpen(false);
+      return;
+    }
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    setDeleteError(null);
+    try {
+      const data = await fetchPreviewVersions(preview.id);
+      setVersions(data.versions);
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Could not load history.",
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function handleRestore(ref: string) {
+    if (!preview) {
+      return;
+    }
+    setRestoringRef(ref);
+    setDeleteError(null);
+    try {
+      const updated = await restorePreviewVersion(preview.id, ref);
+      setPreview(updated);
+      setLoaded(false);
+      setIframeKey((value) => value + 1);
+      const data = await fetchPreviewVersions(preview.id);
+      setVersions(data.versions);
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Could not restore version.",
+      );
+    } finally {
+      setRestoringRef(null);
+    }
+  }
+
   async function handleDelete() {
     if (!preview) {
       return;
@@ -178,6 +254,44 @@ export function PreviewPage({ id }: { id: string }) {
             <div className="hidden md:block">
               <CopyCommand command={preview.url} label="Copy link" />
             </div>
+            <button
+              type="button"
+              onClick={handleToggleHistory}
+              aria-pressed={historyOpen}
+              aria-label="Version history"
+              className={`inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                historyOpen
+                  ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <HistoryIcon />
+              <span className="hidden lg:inline">v{preview.version ?? 1}</span>
+            </button>
+            {canManage ? (
+              <button
+                type="button"
+                onClick={handleToggleSaved}
+                disabled={saving}
+                aria-pressed={Boolean(preview.saved)}
+                aria-label={preview.saved ? "Unsave preview" : "Save preview"}
+                title={
+                  preview.saved
+                    ? "Saved — kept indefinitely"
+                    : "Unsaved — auto-deletes after 30 days"
+                }
+                className={`inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                  preview.saved
+                    ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <BookmarkIcon filled={Boolean(preview.saved)} />
+                <span className="hidden lg:inline">
+                  {preview.saved ? "Saved" : "Save"}
+                </span>
+              </button>
+            ) : null}
             <a
               href={embedPath(preview.id)}
               target="_blank"
@@ -241,7 +355,7 @@ export function PreviewPage({ id }: { id: string }) {
         </p>
       ) : null}
 
-      <main className="min-h-0 flex-1 overflow-auto bg-slate-100 p-3 sm:p-5">
+      <main className="relative min-h-0 flex-1 overflow-auto bg-slate-100 p-3 sm:p-5">
         <div
           className="relative mx-auto h-full overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200"
           style={{
@@ -258,12 +372,92 @@ export function PreviewPage({ id }: { id: string }) {
             </div>
           ) : null}
           <iframe
+            key={iframeKey}
             title={`Preview: ${preview.title}`}
             src={embedPath(preview.id)}
             onLoad={() => setLoaded(true)}
             className="block h-full w-full border-0 bg-white"
           />
         </div>
+        {historyOpen ? (
+          <aside
+            aria-label="Version history"
+            className="fixed right-4 top-20 z-30 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Version history
+              </h2>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                aria-label="Close history"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+              >
+                <XIcon size={14} />
+              </button>
+            </div>
+            <div className="max-h-96 overflow-y-auto p-2">
+              {historyLoading ? (
+                <p className="px-2 py-4 text-center text-xs text-slate-500">
+                  Loading versions…
+                </p>
+              ) : versions.length === 0 ? (
+                <p className="px-2 py-4 text-center text-xs text-slate-500">
+                  No versions yet.
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {versions.map((item) => {
+                    const isHead = item.version === (preview.version ?? 1);
+                    return (
+                      <li
+                        key={`${item.previewId}@${item.version}`}
+                        className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-2 hover:bg-slate-50"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs font-semibold text-slate-900">
+                              v{item.version}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {item.rev}
+                            </span>
+                            {isHead ? (
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                                HEAD
+                              </span>
+                            ) : null}
+                          </div>
+                          {item.message ? (
+                            <p className="mt-0.5 truncate text-xs text-slate-700">
+                              {item.message}
+                            </p>
+                          ) : null}
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {new Date(item.createdAt).toLocaleString()}
+                          </p>
+                        </div>
+                        {canManage && !isHead ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRestore(`v${item.version}`)}
+                            disabled={restoringRef !== null}
+                            className="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            {restoringRef === `v${item.version}`
+                              ? "Restoring…"
+                              : "Restore"}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </aside>
+        ) : null}
       </main>
     </div>
   );

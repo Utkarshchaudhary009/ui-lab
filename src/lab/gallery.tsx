@@ -458,9 +458,14 @@ export function Gallery({
                   <div className="min-w-0 flex-1">
                     <a
                       href={previewPath(preview.id)}
-                      className="block truncate text-sm font-semibold text-slate-900 transition hover:text-indigo-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                      className="flex items-center gap-2 truncate text-sm font-semibold text-slate-900 transition hover:text-indigo-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                     >
-                      {preview.title}
+                      <span className="truncate">{preview.title}</span>
+                      {preview.saved ? (
+                        <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                          Saved
+                        </span>
+                      ) : null}
                     </a>
                     <p className="mt-0.5 truncate font-mono text-xs text-slate-500">
                       previews/{preview.id}.tsx

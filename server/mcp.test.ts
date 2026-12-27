@@ -3,17 +3,30 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   LabError,
+  normalizeMessage,
   type PreviewRecord,
+  type PreviewRevision,
   type PreviewSummary,
+  resolveRevisionRef,
   slugForTitle,
+  toRevisionSummary,
   toSummary,
 } from "../src/lab/core";
 import type { AuthUser } from "./auth";
 import type { PreviewStore } from "./github-store";
 import { createLabMcpServer } from "./mcp";
+import {
+  applySavedFlag,
+  buildRevision,
+  capRevisions,
+  planPrune,
+  updateRecordWithRevision,
+  withBaselineRevision,
+} from "./store-records";
 
 function memoryStore(): PreviewStore {
   const records = new Map<string, PreviewRecord>();
+  const revisions = new Map<string, PreviewRevision[]>();
   const store: PreviewStore = {
     async list() {
       return [...records.values()]
@@ -34,6 +47,7 @@ function memoryStore(): PreviewStore {
         throw new LabError(`Preview already exists: ${id}`, 409);
       }
       const now = new Date().toISOString();
+      const saved = input.saved === true;
       const record: PreviewRecord = {
         id,
         title,
@@ -46,7 +60,12 @@ function memoryStore(): PreviewStore {
         source: typeof input.source === "string" ? input.source : "",
         createdAt: now,
         updatedAt: now,
+        version: 1,
+        saved,
       };
+      if (saved) {
+        record.savedAt = now;
+      }
       if (typeof input.description === "string" && input.description) {
         record.description = input.description;
       }
@@ -54,6 +73,13 @@ function memoryStore(): PreviewStore {
         record.ownerId = input.ownerId;
       }
       records.set(id, record);
+      revisions.set(id, [
+        buildRevision(record, 1, {
+          message: normalizeMessage(input.message) ?? "Initial version",
+          authorId: record.ownerId,
+          createdAt: now,
+        }),
+      ]);
       return record;
     },
     async update(id, input) {
@@ -61,22 +87,17 @@ function memoryStore(): PreviewStore {
       if (!existing) {
         throw new LabError(`Preview not found: ${id}`, 404);
       }
-      const next: PreviewRecord = {
-        ...existing,
-        title: input.title !== undefined ? String(input.title) : existing.title,
-        source:
-          input.source !== undefined ? String(input.source) : existing.source,
-        updatedAt: new Date().toISOString(),
-      };
-      if (input.description !== undefined) {
-        if (input.description === "") {
-          delete next.description;
-        } else {
-          next.description = String(input.description);
-        }
+      const { record, revision } = updateRecordWithRevision(
+        existing,
+        input,
+        new Date().toISOString(),
+      );
+      records.set(id, record);
+      if (revision) {
+        const list = withBaselineRevision(existing, revisions.get(id) ?? []);
+        revisions.set(id, capRevisions([...list, revision]));
       }
-      records.set(id, next);
-      return next;
+      return record;
     },
     async remove(id) {
       const existing = records.get(id);
@@ -84,7 +105,52 @@ function memoryStore(): PreviewStore {
         throw new LabError(`Preview not found: ${id}`, 404);
       }
       records.delete(id);
+      revisions.delete(id);
       return toSummary(existing) as PreviewSummary;
+    },
+    async listRevisions(id) {
+      const record = await store.get(id);
+      return withBaselineRevision(record, revisions.get(id) ?? [])
+        .sort((a, b) => b.version - a.version)
+        .map(toRevisionSummary);
+    },
+    async getRevision(id, ref) {
+      const record = await store.get(id);
+      const list = withBaselineRevision(record, revisions.get(id) ?? []);
+      return resolveRevisionRef(ref, list, record.version ?? 1);
+    },
+    async restoreRevision(id, ref, options) {
+      const target = await store.getRevision(id, ref);
+      return store.update(id, {
+        title: target.title,
+        description: target.description ?? "",
+        tags: target.tags,
+        source: target.source,
+        message:
+          normalizeMessage(options?.message) ?? `Restore v${target.version}`,
+        ownerId: options?.ownerId,
+      });
+    },
+    async setSaved(id, saved) {
+      const existing = await store.get(id);
+      const next = applySavedFlag(existing, saved, new Date().toISOString());
+      records.set(id, next);
+      return next;
+    },
+    async prune(options) {
+      const plan = planPrune([...records.values()], options);
+      if (!plan.dryRun) {
+        for (const target of plan.targets) {
+          records.delete(target.id);
+          revisions.delete(target.id);
+        }
+      }
+      return {
+        cutoff: plan.cutoff,
+        olderThanDays: plan.olderThanDays,
+        dryRun: plan.dryRun,
+        deleted: plan.targets.map(toSummary),
+      };
     },
   };
   return store;
@@ -132,6 +198,11 @@ describe("UI Lab MCP server", () => {
         "update_preview",
         "delete_preview",
         "open_preview",
+        "list_versions",
+        "diff_preview",
+        "restore_preview",
+        "set_saved",
+        "prune_previews",
       ]);
 
       const created = await client.callTool({
@@ -336,6 +407,75 @@ describe("UI Lab MCP server", () => {
       expect((result.content as Array<{ text?: string }>)[0]?.text).toBe(
         "You can only change previews you own",
       );
+    } finally {
+      await close();
+    }
+  });
+
+  test("supports version history, diff, restore, save, and prune tools", async () => {
+    const { client, close } = await connect(memoryStore());
+    try {
+      await client.callTool({
+        name: "publish_preview",
+        arguments: {
+          id: "card",
+          title: "Card",
+          source: "export default () => <div>v1</div>;",
+          message: "Initial",
+        },
+      });
+      await client.callTool({
+        name: "publish_preview",
+        arguments: {
+          id: "card",
+          source: "export default () => <div>v2</div>;",
+          message: "Second",
+        },
+      });
+      const versions = payload(
+        await client.callTool({
+          name: "list_versions",
+          arguments: { id: "card" },
+        }),
+      );
+      expect(
+        (versions.versions as Array<{ version: number }>).map((v) => v.version),
+      ).toEqual([2, 1]);
+
+      const diff = payload(
+        await client.callTool({
+          name: "diff_preview",
+          arguments: { id: "card" },
+        }),
+      );
+      expect(diff.changed).toBe(true);
+      expect(String(diff.diff)).toContain(
+        "+export default () => <div>v2</div>;",
+      );
+
+      const restored = payload(
+        await client.callTool({
+          name: "restore_preview",
+          arguments: { id: "card", ref: "v1" },
+        }),
+      );
+      expect((restored.preview as { version: number }).version).toBe(3);
+
+      const saved = payload(
+        await client.callTool({
+          name: "set_saved",
+          arguments: { id: "card", saved: true },
+        }),
+      );
+      expect((saved.preview as { saved: boolean }).saved).toBe(true);
+
+      const pruned = payload(
+        await client.callTool({
+          name: "prune_previews",
+          arguments: { days: 30, dryRun: true },
+        }),
+      );
+      expect(pruned.deleted).toEqual([]);
     } finally {
       await close();
     }

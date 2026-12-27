@@ -24,6 +24,10 @@ pub struct Parsed {
     pub positional: Vec<str>
     pub json: bool = false
     pub mine: bool = false
+    pub save: bool = false
+    pub saved: bool = false
+    pub unsaved: bool = false
+    pub dry_run: bool = false
     pub full: bool = false
     pub help: bool = false
     pub version: bool = false
@@ -35,6 +39,10 @@ pub struct Parsed {
     pub id: Option<str> = Option.None
     pub title: Option<str> = Option.None
     pub description: Option<str> = Option.None
+    pub message: Option<str> = Option.None
+    pub rev: Option<str> = Option.None
+    pub limit: Option<str> = Option.None
+    pub days: Option<str> = Option.None
     pub dir: Option<str> = Option.None
     pub url: Option<str> = Option.None
     pub token: Option<str> = Option.None
@@ -47,9 +55,16 @@ Usage:
   uilab login <token>          Save an agent key (create one under Agent keys)
   uilab logout                 Remove the saved agent key
   uilab list [options]         List previews
-  uilab get <id> [--json]      Print a preview's source
+  uilab get <id> [--rev <ref>] Print a preview's source (or a past version)
+  uilab show <id> [ref]        Alias for get; supports <id>@<ref>
+  uilab log <id> [-n <limit>]  Show revision history (newest first)
+  uilab diff <id> [from] [to]  Show unified diff (default HEAD~1..HEAD)
+  uilab restore <id> <ref>     Restore a past version as a new revision
+  uilab save <id>              Pin a preview so 30-day cleanup skips it
+  uilab unsave <id>            Unpin a preview (expires after 30 days)
+  uilab prune [options]        Delete unsaved previews older than 30 days
   uilab publish <file> [options]
-  uilab new <title> [--tags a,b]
+  uilab new <title> [--tags a,b] [--save]
   uilab rename <id> <new title>
   uilab rm <id>
   uilab open <id> [--json]     Print the preview URL
@@ -63,6 +78,8 @@ List options:
   --search <text>              Filter by title, description, or tags
   --tag <tags>                 Filter by comma-separated tags
   --mine                       Only show previews you can manage
+  --saved                      Only show saved previews
+  --unsaved                    Only show unsaved previews
   --json                       Print machine-readable JSON
 
 Publish options:
@@ -70,7 +87,15 @@ Publish options:
   --title <title>
   --description <text>
   --tags <a,b>
+  -m, --message <text>         Short message describing this version
+  --save                       Pin preview so 30-day cleanup skips it
   --file <path>                Alternative to the positional file
+
+Versioning & cleanup options:
+  --rev <ref>                  Revision ref (HEAD, HEAD^, HEAD~N, vN, N, hash)
+  -n, --limit <n>              Max revisions to show in log
+  --days <n>                   Age threshold in days for prune (default 30)
+  --dry-run                    Preview what prune would delete
 
 Skills options:
   --full                       Include the full command reference in skills get
@@ -93,11 +118,12 @@ Environment:
 
 Examples:
   uilab login uilab_...
-  uilab publish ./card.tsx --title \"Pricing card\" --tags marketing,card
-  uilab list --search pricing --json
-  uilab get pricing-card
-  uilab rename pricing-card \"New title\"
-  uilab rm pricing-card
+  uilab publish ./card.tsx --title \"Pricing card\" -m \"Initial\" --save
+  uilab log pricing-card -n 10
+  uilab diff pricing-card HEAD~1 HEAD
+  uilab restore pricing-card HEAD~1 -m \"Roll back\"
+  uilab save pricing-card
+  uilab prune --dry-run
   uilab skills get core --full
 
 A preview file default-exports a React component and may export meta with
@@ -108,7 +134,7 @@ Default lab: https://ui-lab-psi.vercel.app
 
 priv fn is_value_flag(name: str) -> bool {
     match name {
-        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "dir" | "url" | "token" => true,
+        "tags" | "tag" | "search" | "q" | "file" | "id" | "title" | "description" | "message" | "rev" | "limit" | "days" | "dir" | "url" | "token" => true,
         _ => false,
     }
 }
@@ -138,6 +164,18 @@ priv fn assign_value(mut parsed: Parsed, name: str, value: str) fails { uilab.er
         },
         "description" => {
             parsed.description = Option.Some(value.clone())
+        },
+        "message" => {
+            parsed.message = Option.Some(value.clone())
+        },
+        "rev" => {
+            parsed.rev = Option.Some(value.clone())
+        },
+        "limit" => {
+            parsed.limit = Option.Some(value.clone())
+        },
+        "days" => {
+            parsed.days = Option.Some(value.clone())
         },
         "dir" => {
             parsed.dir = Option.Some(value.clone())
@@ -175,8 +213,42 @@ priv fn parse_args(args: Vec<str>) -> Parsed fails { uilab.error.CliError } {
             parsed.mine = true
             continue
         }
+        if arg == "--save" {
+            parsed.save = true
+            continue
+        }
+        if arg == "--saved" {
+            parsed.saved = true
+            continue
+        }
+        if arg == "--unsaved" {
+            parsed.unsaved = true
+            continue
+        }
+        if arg == "--dry-run" {
+            parsed.dry_run = true
+            continue
+        }
         if arg == "--full" {
             parsed.full = true
+            continue
+        }
+        if arg == "-m" {
+            if i >= args.len() {
+                fail uilab.error.usage("-m needs a value")
+            }
+            let value: str = args[i].clone()
+            i += 1u64
+            parsed.message = Option.Some(value)
+            continue
+        }
+        if arg == "-n" {
+            if i >= args.len() {
+                fail uilab.error.usage("-n needs a value")
+            }
+            let value: str = args[i].clone()
+            i += 1u64
+            parsed.limit = Option.Some(value)
             continue
         }
         if arg == "--help" || arg == "-h" {
@@ -311,19 +383,63 @@ priv fn command_logout(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.
 }
 
 priv fn format_preview(preview: uilab.model.Summary) -> str {
+    let ver: str = match preview.version {
+        .Some(v) => " v${v}",
+        .None => "",
+    }
+    let saved_mark: str = match preview.saved {
+        .Some(true) => " [saved]",
+        _ => "",
+    }
     let tags: str = if preview.tags.len() > 0u64 {
         "  [${std.text.join(preview.tags, ", ")}]"
     } else {
         ""
     }
-    "${uilab.text.pad_right(preview.id, 28u64)} ${preview.title}${tags}"
+    "${uilab.text.pad_right(preview.id, 28u64)} ${preview.title}${ver}${saved_mark}${tags}"
+}
+
+priv fn format_revision(revision: uilab.model.RevisionSummary, current_version: u64) -> str {
+    let head: str = if revision.version == current_version { " (HEAD)" } else { "       " }
+    let msg: str = match revision.message {
+        .Some(text) => "  ${text}",
+        .None => "",
+    }
+    "v${revision.version} ${revision.rev}${head}  ${revision.createdAt}${msg}"
+}
+
+priv fn parse_positive_u64(raw: str) -> Option<u64> {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 {
+        return Option.None
+    }
+    let acc: u64 = 0u64
+    for i in 0..trimmed.len() {
+        let b: u8 = trimmed.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return Option.None
+        }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    if acc == 0u64 {
+        Option.None
+    } else {
+        Option.Some(acc)
+    }
 }
 
 priv fn command_list(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
     let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
     let search: Option<str> = pick(parsed.search, parsed.q)
     let tag: Option<str> = pick(parsed.tag, parsed.tags)
-    let envelope: uilab.model.ListEnvelope = uilab.client.list_previews(session.url, session.token, search, tag, parsed.mine)?
+    let saved: Option<bool> = if parsed.saved {
+        Option.Some(true)
+    } else if parsed.unsaved {
+        Option.Some(false)
+    } else {
+        Option.None
+    }
+    let envelope: uilab.model.ListEnvelope = uilab.client.list_previews(session.url, session.token, search, tag, parsed.mine, saved)?
     if parsed.json {
         out("${pretty_json(envelope.previews)}\n")?
         return
@@ -341,19 +457,168 @@ priv fn command_list(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.St
 
 priv fn command_get(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
     if rest.len() == 0u64 {
-        fail uilab.error.usage("Missing preview id. Usage: uilab get <id>")
+        fail uilab.error.usage("Missing preview id. Usage: uilab get <id> [--rev <ref>]")
+    }
+    let raw_id: str = rest[0u64].trim().clone()
+    if raw_id.len() == 0u64 {
+        fail uilab.error.usage("Missing preview id. Usage: uilab get <id> [--rev <ref>]")
+    }
+    let id: str = raw_id.clone()
+    let rev_from_at: Option<str> = Option.None
+    if std.text.contains(raw_id, "@") {
+        let pair: std.text.Pair = std.text.split_once(raw_id, "@") ?? std.text.Pair { before: raw_id.clone(), after: "" }
+        id = pair.before.trim().clone()
+        if pair.after.trim().len() > 0u64 {
+            rev_from_at = Option.Some(pair.after.trim().clone())
+        }
+    }
+    let rev_from_pos: Option<str> = if rest.len() > 1u64 {
+        let v: str = rest[1u64].trim()
+        if v.len() > 0u64 { Option.Some(v.clone()) } else { Option.None }
+    } else {
+        Option.None
+    }
+    let rev: Option<str> = pick(parsed.rev, pick(rev_from_pos, rev_from_at))
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    match rev {
+        .Some(target_ref) => {
+            let envelope: uilab.model.RevisionEnvelope = uilab.client.get_revision(
+                session.url,
+                session.token,
+                uilab.model.RevisionTarget { id, rev: target_ref },
+            )?
+            if parsed.json {
+                out("${pretty_json(envelope.revision)}\n")?
+            } else {
+                out(uilab.text.ensure_newline(envelope.revision.source))?
+            }
+        },
+        .None => {
+            let envelope: uilab.model.RecordEnvelope = uilab.client.get_preview(session.url, session.token, id)?
+            if parsed.json {
+                out("${pretty_json(envelope.preview)}\n")?
+            } else {
+                out(uilab.text.ensure_newline(envelope.preview.source))?
+            }
+        },
+    }
+}
+
+priv fn command_log(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab log <id> [-n <limit>]")
     }
     let id: str = rest[0u64].trim().clone()
     if id.len() == 0u64 {
-        fail uilab.error.usage("Missing preview id. Usage: uilab get <id>")
+        fail uilab.error.usage("Usage: uilab log <id> [-n <limit>]")
     }
     let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
-    let envelope: uilab.model.RecordEnvelope = uilab.client.get_preview(session.url, session.token, id)?
+    let envelope: uilab.model.VersionsEnvelope = uilab.client.list_versions(session.url, session.token, id, parsed.limit)?
     if parsed.json {
-        out("${pretty_json(envelope.preview)}\n")?
-    } else {
-        out(uilab.text.ensure_newline(envelope.preview.source))?
+        out("${pretty_json(envelope)}\n")?
+        return
     }
+    let content: str = ""
+    for revision in envelope.versions {
+        content.push("${format_revision(revision, envelope.currentVersion)}\n")
+    }
+    out(content)?
+}
+
+priv fn command_diff(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab diff <id> [from] [to]")
+    }
+    let id: str = rest[0u64].trim().clone()
+    if id.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab diff <id> [from] [to]")
+    }
+    let from_ref: Option<str> = if rest.len() > 1u64 {
+        Option.Some(rest[1u64].trim().clone())
+    } else {
+        Option.None
+    }
+    let to_ref: Option<str> = if rest.len() > 2u64 {
+        Option.Some(rest[2u64].trim().clone())
+    } else {
+        Option.None
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    let result: uilab.model.DiffResult = uilab.client.diff_preview(session.url, session.token, id, from_ref, to_ref)?
+    if parsed.json {
+        out("${pretty_json(result)}\n")?
+    } else if result.diff.len() == 0u64 {
+        out("No changes.\n")?
+    } else {
+        out(uilab.text.ensure_newline(result.diff))?
+    }
+}
+
+priv fn command_restore(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() < 2u64 {
+        fail uilab.error.usage("Usage: uilab restore <id> <ref> [-m <message>]")
+    }
+    let id: str = rest[0u64].trim().clone()
+    let target_ref: str = rest[1u64].trim().clone()
+    if id.len() == 0u64 || target_ref.len() == 0u64 {
+        fail uilab.error.usage("Usage: uilab restore <id> <ref> [-m <message>]")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    let body = uilab.model.RestoreBody {
+        ref: target_ref,
+        message: parsed.message.clone(),
+    }
+    let envelope: uilab.model.RecordEnvelope = uilab.client.restore_preview(session.url, session.token, id, body)?
+    let ver: str = match envelope.preview.version {
+        .Some(v) => "Restored v${v}",
+        .None => "Restored",
+    }
+    print_record(envelope.preview, ver, parsed.json)?
+}
+
+priv fn command_save(parsed: Parsed, rest: Vec<str>, saved: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    if rest.len() != 1u64 {
+        let cmd: str = if saved { "save" } else { "unsave" }
+        fail uilab.error.usage("Usage: uilab ${cmd} <id>")
+    }
+    let id: str = rest[0u64].trim().clone()
+    if id.len() == 0u64 {
+        let cmd: str = if saved { "save" } else { "unsave" }
+        fail uilab.error.usage("Usage: uilab ${cmd} <id>")
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    let envelope: uilab.model.RecordEnvelope = uilab.client.set_saved(session.url, session.token, id, saved)?
+    print_record(envelope.preview, if saved { "Saved" } else { "Unsaved" }, parsed.json)?
+}
+
+priv fn command_prune(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
+    let days: Option<u64> = match parsed.days {
+        .Some(raw) => match parse_positive_u64(raw) {
+            .Some(value) => Option.Some(value),
+            .None => fail uilab.error.usage("--days must be a positive integer"),
+        },
+        .None => Option.None,
+    }
+    let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    let body = uilab.model.PruneBody {
+        days,
+        dryRun: parsed.dry_run,
+    }
+    let result: uilab.model.PruneResult = uilab.client.prune_previews(session.url, session.token, body)?
+    if parsed.json {
+        out("${pretty_json(result)}\n")?
+        return
+    }
+    if result.deleted.len() == 0u64 {
+        out("No unsaved previews older than ${result.olderThanDays} days.\n")?
+        return
+    }
+    let verb: str = if result.dryRun { "Would delete" } else { "Deleted" }
+    let content: str = ""
+    for item in result.deleted {
+        content.push("${verb} ${item.id}\n")
+    }
+    out(content)?
 }
 
 priv fn command_publish(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { uilab.error.CliError } {
@@ -367,12 +632,15 @@ priv fn command_publish(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std
         _ => fail uilab.error.runtime("Could not read source file: ${path}"),
     }
     let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
+    let saved: Option<bool> = if parsed.save { Option.Some(true) } else { Option.None }
     let body = uilab.model.PublishBody {
         id: parsed.id.clone(),
         title: parsed.title.clone(),
         description: parsed.description.clone(),
         tags: parsed.tags.clone(),
         source,
+        message: parsed.message.clone(),
+        saved,
     }
     let result: uilab.client.UpsertResult = uilab.client.upsert_preview(session.url, session.token, body)?
     print_record(result.preview, if result.created { "Published" } else { "Updated" }, parsed.json)?
@@ -387,7 +655,8 @@ priv fn command_new(parsed: Parsed, rest: Vec<str>) needs { std.sys.Env, std.sys
         fail uilab.error.usage("Missing title. Example: uilab new \"Pricing card\" --tags pricing,card")
     }
     let session: uilab.config.Session = uilab.config.resolve(parsed.url, parsed.token)?
-    let body = uilab.model.NewBody { title, tags: parsed.tags.clone() }
+    let saved: Option<bool> = if parsed.save { Option.Some(true) } else { Option.None }
+    let body = uilab.model.NewBody { title, tags: parsed.tags.clone(), saved }
     let envelope: uilab.model.RecordEnvelope = uilab.client.create_from_title(session.url, session.token, body)?
     print_record(envelope.preview, "Created", parsed.json)?
 }
@@ -565,6 +834,12 @@ priv fn dispatch(parsed: Parsed) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         "logout" => command_logout(parsed)?,
         "list" | "ls" => command_list(parsed)?,
         "get" | "show" => command_get(parsed, rest)?,
+        "log" => command_log(parsed, rest)?,
+        "diff" => command_diff(parsed, rest)?,
+        "restore" | "revert" => command_restore(parsed, rest)?,
+        "save" => command_save(parsed, rest, true)?,
+        "unsave" => command_save(parsed, rest, false)?,
+        "prune" => command_prune(parsed)?,
         "publish" | "push" => command_publish(parsed, rest)?,
         "new" => command_new(parsed, rest)?,
         "rename" | "mv" => command_rename(parsed, rest)?,
@@ -834,5 +1109,39 @@ test "skills install writes the discovery stub" {
         assert run(["skills", "install", "--json"]) == 0u8
         assert std.sys.Stdio.CaptureControl.stdout_text()? == "{\n  \"path\": \"/home/tester/.config/opencode/skills/ui-lab/SKILL.md\"\n}\n"
         assert std.sys.Fs.exists("/home/tester/.config/opencode/skills/ui-lab/SKILL.md")? == true
+    }
+}
+
+test "log, diff, restore, save, and prune call expected endpoints" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        http.ClientStubCtrl.on_get("/api/lab/previews/card/versions", 200u16, "{\"previewId\":\"card\",\"currentVersion\":2,\"versions\":[{\"previewId\":\"card\",\"version\":2,\"rev\":\"bbbb222\",\"title\":\"Card\",\"tags\":[],\"message\":\"Second\",\"createdAt\":\"2026-12-27T00:00:00Z\"},{\"previewId\":\"card\",\"version\":1,\"rev\":\"aaaa111\",\"title\":\"Card\",\"tags\":[],\"message\":\"Initial\",\"createdAt\":\"2026-12-26T00:00:00Z\"}]}")
+        http.ClientStubCtrl.on_get("/api/lab/previews/card/diff", 200u16, "{\"previewId\":\"card\",\"from\":\"v1\",\"to\":\"v2\",\"fromRev\":\"aaaa111\",\"toRev\":\"bbbb222\",\"diff\":\"--- a\\n+++ b\\n-v1\\n+v2\\n\",\"changed\":true}")
+        http.ClientStubCtrl.on_post("/api/lab/previews/card/restore", 200u16, "{\"preview\":{\"id\":\"card\",\"title\":\"Card\",\"tags\":[],\"source\":\"v1\",\"createdAt\":\"a\",\"updatedAt\":\"b\",\"file\":\"previews/card.tsx\",\"url\":\"https://ui-lab-psi.vercel.app/p/card\",\"canManage\":true,\"version\":3,\"saved\":false}}")
+        http.ClientStubCtrl.on_post("/api/lab/previews/card/save", 200u16, "{\"preview\":{\"id\":\"card\",\"title\":\"Card\",\"tags\":[],\"source\":\"v1\",\"createdAt\":\"a\",\"updatedAt\":\"b\",\"file\":\"previews/card.tsx\",\"url\":\"https://ui-lab-psi.vercel.app/p/card\",\"canManage\":true,\"version\":3,\"saved\":true}}")
+        http.ClientStubCtrl.on_post("/api/lab/prune", 200u16, "{\"cutoff\":\"2026-11-27T00:00:00Z\",\"olderThanDays\":30,\"dryRun\":true,\"deleted\":[{\"id\":\"stale\",\"title\":\"Stale\",\"tags\":[],\"file\":\"previews/stale.tsx\",\"url\":\"https://ui-lab-psi.vercel.app/p/stale\",\"canManage\":true}]}")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["log", "card", "-n", "5"]) == 0u8
+        let log_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert log_out.contains("v2 bbbb222 (HEAD)")
+        assert log_out.contains("Second")
+        assert log_out.contains("v1 aaaa111")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["diff", "card", "v1", "HEAD"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()?.contains("+v2")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["restore", "card", "HEAD~1", "-m", "Roll back"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()?.contains("Restored v3 previews/card.tsx")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["save", "card"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()?.contains("Saved previews/card.tsx")
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert run(["prune", "--days", "30", "--dry-run"]) == 0u8
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "Would delete stale\n"
     }
 }

@@ -13,6 +13,12 @@ pub struct Summary {
     pub url: str
     @std.Json(omit_empty)
     pub canManage: Option<bool> = Option.None
+    @std.Json(omit_empty)
+    pub version: Option<u64> = Option.None
+    @std.Json(omit_empty)
+    pub saved: Option<bool> = Option.None
+    @std.Json(omit_empty)
+    pub savedAt: Option<str> = Option.None
 }
 
 @derive(std.Json)
@@ -29,6 +35,72 @@ pub struct Record {
     pub url: str
     @std.Json(omit_empty)
     pub canManage: Option<bool> = Option.None
+    @std.Json(omit_empty)
+    pub version: Option<u64> = Option.None
+    @std.Json(omit_empty)
+    pub saved: Option<bool> = Option.None
+    @std.Json(omit_empty)
+    pub savedAt: Option<str> = Option.None
+}
+
+@derive(std.Json)
+pub struct RevisionSummary {
+    pub previewId: str
+    pub version: u64
+    pub rev: str
+    pub title: str
+    @std.Json(omit_empty)
+    pub description: Option<str> = Option.None
+    pub tags: Vec<str>
+    @std.Json(omit_empty)
+    pub message: Option<str> = Option.None
+    pub createdAt: str
+}
+
+@derive(std.Json)
+pub struct Revision {
+    pub previewId: str
+    pub version: u64
+    pub rev: str
+    pub title: str
+    @std.Json(omit_empty)
+    pub description: Option<str> = Option.None
+    pub tags: Vec<str>
+    pub source: str
+    @std.Json(omit_empty)
+    pub message: Option<str> = Option.None
+    pub createdAt: str
+}
+
+@derive(std.Json)
+pub struct VersionsEnvelope {
+    pub previewId: str
+    pub currentVersion: u64
+    pub versions: Vec<RevisionSummary>
+}
+
+@derive(std.Json)
+pub struct RevisionEnvelope {
+    pub revision: Revision
+}
+
+@derive(std.Json)
+pub struct DiffResult {
+    pub previewId: str
+    pub from: str
+    pub to: str
+    pub fromRev: str
+    pub toRev: str
+    pub diff: str
+    pub changed: bool
+}
+
+@derive(std.Json)
+pub struct PruneResult {
+    pub cutoff: str
+    pub olderThanDays: u64
+    pub dryRun: bool
+    pub deleted: Vec<Summary>
 }
 
 @derive(std.Json)
@@ -62,6 +134,10 @@ pub struct PublishBody {
     @std.Json(omit_empty)
     pub tags: Option<str> = Option.None
     pub source: str
+    @std.Json(omit_empty)
+    pub message: Option<str> = Option.None
+    @std.Json(omit_empty)
+    pub saved: Option<bool> = Option.None
 }
 
 @derive(std.Json)
@@ -69,11 +145,32 @@ pub struct NewBody {
     pub title: str
     @std.Json(omit_empty)
     pub tags: Option<str> = Option.None
+    @std.Json(omit_empty)
+    pub saved: Option<bool> = Option.None
 }
 
 @derive(std.Json)
 pub struct RenameBody {
     pub title: str
+}
+
+pub struct RevisionTarget {
+    pub id: str
+    pub rev: str
+}
+
+@derive(std.Json)
+pub struct RestoreBody {
+    pub ref: str
+    @std.Json(omit_empty)
+    pub message: Option<str> = Option.None
+}
+
+@derive(std.Json, Copy)
+pub struct PruneBody {
+    @std.Json(omit_empty)
+    pub days: Option<u64> = Option.None
+    pub dryRun: bool
 }
 
 test "optional request fields are omitted when absent" {

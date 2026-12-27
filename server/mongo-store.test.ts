@@ -4,6 +4,8 @@ import {
   createMongoStore,
   type PreviewCollection,
   type PreviewDoc,
+  type RevisionCollection,
+  type RevisionDoc,
 } from "./mongo-store";
 
 function fakeCollection(options: { duplicateOnce?: boolean } = {}) {
@@ -89,6 +91,8 @@ describe("createMongoStore", () => {
         tags: ["marketing", "card"],
         file: "previews/pricing-card.tsx",
         updatedAt: created.updatedAt,
+        version: 1,
+        saved: false,
       },
     ]);
     expect(await fake.store.get("pricing-card")).toEqual(created);
@@ -196,5 +200,121 @@ describe("createMongoStore", () => {
     expect(error).toBeInstanceOf(LabError);
     expect((error as LabError).status).toBe(502);
     expect((error as LabError).message).toContain("connection refused");
+  });
+
+  test("stores revisions, restores old versions, saves, and prunes expired unsaved docs", async () => {
+    const fake = fakeCollection();
+    const created = await fake.store.create({
+      id: "hero",
+      title: "Hero",
+      source: "export default () => <h1>v1</h1>;",
+      message: "Initial",
+    });
+    expect(created.version).toBe(1);
+    expect(created.saved).toBe(false);
+
+    const updated = await fake.store.update("hero", {
+      source: "export default () => <h1>v2</h1>;",
+      message: "Second",
+    });
+    expect(updated.version).toBe(2);
+
+    const revisions = await fake.store.listRevisions("hero");
+    expect(revisions.map((r) => r.version)).toEqual([2, 1]);
+    expect(revisions[0]?.message).toBe("Second");
+
+    const restored = await fake.store.restoreRevision("hero", "HEAD~1");
+    expect(restored.version).toBe(3);
+    expect(restored.source).toContain("v1");
+
+    const saved = await fake.store.setSaved("hero", true);
+    expect(saved.saved).toBe(true);
+    expect(saved.savedAt).toBeTruthy();
+
+    await fake.store.create({ id: "stale", title: "Stale" });
+    const staleDoc = fake.docs.get("stale");
+    if (staleDoc) {
+      staleDoc.updatedAt = "2025-01-01T00:00:00.000Z";
+    }
+    const heroDoc = fake.docs.get("hero");
+    if (heroDoc) {
+      heroDoc.updatedAt = "2025-01-01T00:00:00.000Z";
+    }
+
+    const pruned = await fake.store.prune({
+      olderThanDays: 30,
+      now: new Date("2026-12-27T00:00:00.000Z"),
+    });
+    expect(pruned.deleted.map((item) => item.id)).toEqual(["stale"]);
+    expect(fake.docs.has("stale")).toBe(false);
+    expect(fake.docs.has("hero")).toBe(true);
+  });
+
+  test("rejects conflicting revision writes with 409 instead of swallowing them", async () => {
+    const previewDocs = new Map<string, PreviewDoc>();
+    const collection: PreviewCollection = {
+      find: () => ({
+        toArray: async () =>
+          [...previewDocs.values()].map((doc) => ({ ...doc })),
+      }),
+      findOne: async ({ _id }) => {
+        const doc = previewDocs.get(_id);
+        return doc ? { ...doc } : null;
+      },
+      insertOne: async (doc) => {
+        previewDocs.set(doc._id, { ...doc });
+        return { acknowledged: true };
+      },
+      replaceOne: async ({ _id }, doc) => {
+        if (!previewDocs.has(_id)) {
+          return { matchedCount: 0 };
+        }
+        previewDocs.set(_id, { ...doc });
+        return { matchedCount: 1 };
+      },
+      findOneAndDelete: async ({ _id }) => {
+        const doc = previewDocs.get(_id);
+        if (!doc) {
+          return null;
+        }
+        previewDocs.delete(_id);
+        return { ...doc };
+      },
+    };
+    const revDocs = new Map<string, RevisionDoc>();
+    const revisionsCollection: RevisionCollection = {
+      find: (filter) => ({
+        toArray: async () =>
+          [...revDocs.values()].filter((doc) =>
+            Object.entries(filter).every(
+              ([k, v]) => doc[k as keyof RevisionDoc] === v,
+            ),
+          ),
+      }),
+      insertOne: async (doc) => {
+        if (doc.version === 2) {
+          throw Object.assign(new Error("duplicate revision"), { code: 11000 });
+        }
+        revDocs.set(doc._id, { ...doc });
+        return { acknowledged: true };
+      },
+      deleteMany: async () => ({ deletedCount: 0 }),
+    };
+    const store = createMongoStore({
+      uri: "mongodb://unused",
+      collection,
+      revisionsCollection,
+    });
+    await store.create({
+      id: "race",
+      title: "Race",
+      source: "export default () => <div>v1</div>;",
+    });
+    const error = await store
+      .update("race", { source: "export default () => <div>v2</div>;" })
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(LabError);
+    expect((error as LabError).status).toBe(409);
+    expect((await store.get("race")).source).toContain("v1");
   });
 });

@@ -91,6 +91,7 @@ pub fn list_previews(
     q: Option<str>,
     tag: Option<str>,
     mine: bool,
+    saved: Option<bool>,
 ) -> uilab.model.ListEnvelope needs { http.Client } fails { uilab.error.CliError } {
     let params: Vec<str> = Vec.new()
     match q {
@@ -113,6 +114,12 @@ pub fn list_previews(
     }
     if mine {
         params.push("mine=true")
+    }
+    match saved {
+        .Some(flag) => {
+            params.push(if flag { "saved=true" } else { "saved=false" })
+        },
+        .None => (),
     }
     let path: str = if params.len() > 0u64 {
         "/api/lab/previews?${std.text.join(params, "&")}"
@@ -232,6 +239,138 @@ pub fn remove_preview(base: str, token: str, id: str) -> uilab.model.SummaryEnve
     }
 }
 
+pub fn list_versions(
+    base: str,
+    token: str,
+    id: str,
+    limit: Option<str>,
+) -> uilab.model.VersionsEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let suffix: str = match limit {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                "?limit=${uilab.text.percent_encode(value)}"
+            } else {
+                ""
+            }
+        },
+        .None => "",
+    }
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}/versions${suffix}"
+    let reply: Reply = send(http.Method.Get, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.VersionsEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn get_revision(
+    base: str,
+    token: str,
+    target: uilab.model.RevisionTarget,
+) -> uilab.model.RevisionEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(target.id)}/versions/${uilab.text.percent_encode(target.rev)}"
+    let reply: Reply = send(http.Method.Get, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RevisionEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn diff_preview(
+    base: str,
+    token: str,
+    id: str,
+    from_ref: Option<str>,
+    to_ref: Option<str>,
+) -> uilab.model.DiffResult needs { http.Client } fails { uilab.error.CliError } {
+    let params: Vec<str> = Vec.new()
+    match from_ref {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                params.push("from=${uilab.text.percent_encode(value)}")
+            }
+        },
+        .None => (),
+    }
+    match to_ref {
+        .Some(raw) => {
+            let value: str = raw.trim()
+            if value.len() > 0u64 {
+                params.push("to=${uilab.text.percent_encode(value)}")
+            }
+        },
+        .None => (),
+    }
+    let suffix: str = if params.len() > 0u64 {
+        "?${std.text.join(params, "&")}"
+    } else {
+        ""
+    }
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}/diff${suffix}"
+    let reply: Reply = send(http.Method.Get, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.DiffResult>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn restore_preview(
+    base: str,
+    token: str,
+    id: str,
+    body: uilab.model.RestoreBody,
+) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}/restore"
+    let payload: str = std.json.encode<uilab.model.RestoreBody>(body)
+    let reply: Reply = send(http.Method.Post, api_url(base, path), token, Option.Some(payload))?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn set_saved(
+    base: str,
+    token: str,
+    id: str,
+    saved: bool,
+) -> uilab.model.RecordEnvelope needs { http.Client } fails { uilab.error.CliError } {
+    let action: str = if saved { "save" } else { "unsave" }
+    let path: str = "/api/lab/previews/${uilab.text.percent_encode(id)}/${action}"
+    let reply: Reply = send(http.Method.Post, api_url(base, path), token, Option.None)?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.RecordEnvelope>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
+pub fn prune_previews(
+    base: str,
+    token: str,
+    body: uilab.model.PruneBody,
+) -> uilab.model.PruneResult needs { http.Client } fails { uilab.error.CliError } {
+    let payload: str = std.json.encode<uilab.model.PruneBody>(body)
+    let reply: Reply = send(http.Method.Post, api_url(base, "/api/lab/prune"), token, Option.Some(payload))?
+    require_ok(reply)?
+    try {
+        std.json.decode<uilab.model.PruneResult>(reply.body)?
+    } catch {
+        _ => fail uilab.error.runtime("Unexpected response from UI Lab."),
+    }
+}
+
 pub fn verify_token(base: str, token: str) needs { http.Client } fails { uilab.error.CliError } {
     let reply: Reply = send(http.Method.Get, api_url(base, "/api/lab/previews?mine=true"), token, Option.None)?
     require_ok(reply)?
@@ -265,7 +404,7 @@ pub fn fetch_bytes(url: str) -> Vec<u8> needs { http.Client } fails { uilab.erro
 test "list sends filters and parses summaries" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_get("/api/lab/previews", 200u16, "{\"previews\":[{\"id\":\"hero\",\"title\":\"Hero\",\"tags\":[\"landing\"],\"file\":\"previews/hero.tsx\",\"url\":\"https://lab.example/p/hero\",\"canManage\":false}]}")
-        let result = list_previews("https://lab.example/", "", Option.Some("pricing card"), Option.Some("landing"), true)?
+        let result = list_previews("https://lab.example/", "", Option.Some("pricing card"), Option.Some("landing"), true, Option.None)?
         assert result.previews.len() == 1u64
         assert result.previews[0u64].id == "hero"
         assert result.previews[0u64].description == .None
@@ -311,7 +450,7 @@ test "unauthorized response has an actionable message" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_get("/api/lab/previews", 401u16, "{\"error\":\"Sign in required\"}")
         let caught: Option<uilab.error.CliError> = try {
-            let _ = list_previews("https://lab.example", "", Option.None, Option.None, false)?
+            let _ = list_previews("https://lab.example", "", Option.None, Option.None, false, Option.None)?
             Option.None
         } catch {
             e => Option.Some(e),

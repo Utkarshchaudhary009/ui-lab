@@ -20,12 +20,14 @@ pub struct InstallResult {
 
 pub const STUB: str = r#"---
 name: ui-lab
-description: Publish, inspect, update, search, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, update or delete a hosted preview, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
+description: Publish, inspect, update, search, version, save, prune, and remove UI Lab preview components with the uilab CLI. Use when asked to publish a React component to UI Lab, update or delete a hosted preview, view revision history/diffs or roll back a preview, save/pin a preview to prevent 30-day cleanup, prune expired unsaved previews, find previews by text or tag, share a preview or embed URL, set up or log in to the UI Lab CLI, or troubleshoot uilab commands and errors.
 ---
 
 # UI Lab
 
 Fast workbench for drafting UI components and seeing them instantly. A preview is one TSX file with a default-exported React component and optional `meta` (title, description, tags). Publishing returns a live URL: `<lab-host>/p/<id>`, with `<lab-host>/embed/<id>` for standalone embeds. The hosted lab is https://ui-lab-psi.vercel.app.
+
+Every create and update snapshots a revision (`v1`, `v2`, ...) with a 7-char hash (up to 50 revisions kept). Previews start unsaved and auto-delete 30 days after their last update unless pinned with `uilab save <id>` (or `--save` on publish).
 
 ## Start here
 
@@ -39,6 +41,22 @@ uilab skills get troubleshooting  # error messages and recovery steps
 ```
 
 Run `uilab skills list` to see everything available on the installed version. The CLI serves this content, so the instructions always match the installed version; this stub cannot go stale.
+
+## Git-like versioning & cleanup
+
+```bash
+uilab publish ./card.tsx --id card -m "Add toggle" --save
+uilab log card -n 10              # revision history (newest first)
+uilab show card HEAD~1            # or: uilab get card --rev v1 | uilab show card@v1
+uilab diff card                   # unified diff (HEAD~1..HEAD) or: diff card v1 HEAD
+uilab restore card HEAD~1 -m "Roll back"   # non-destructive; creates a new revision
+uilab save card                   # pin so 30-day auto-cleanup skips it
+uilab unsave card                 # unpin (expires 30 days after last update)
+uilab list --saved                # or --unsaved
+uilab prune --days 30 --dry-run   # preview expired unsaved previews
+```
+
+Refs accept `HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, or a 4+ char hash prefix.
 
 ## Install and sign in
 
@@ -160,6 +178,33 @@ Facts to rely on:
 - `rename` rewrites `meta.title` inside the stored source when it can find a simple title property, and does not change the id or URL.
 - `rm` is permanent. Prefer cleaning up throwaway previews you published during testing.
 
+## Version history and saved previews (Git-like)
+
+Every create and update snapshots a revision (`v1`, `v2`, ...) with a short 7-char hash. Previews start unsaved and auto-expire 30 days after their last update; saving a preview keeps it indefinitely.
+
+```bash
+# Publish with a short message and pin it so 30-day cleanup skips it
+uilab publish ./card.tsx --id card -m "Add billing toggle" --save
+
+# Inspect history, show a past version, compare changes, restore non-destructively
+uilab log card -n 10
+uilab show card HEAD~1
+uilab get card --rev v1
+uilab diff card                        # HEAD~1 vs HEAD
+uilab diff card v1 HEAD                # specific range
+uilab restore card HEAD~1 -m "Roll back toggle"
+
+# Pin/unpin and prune expired unsaved previews
+uilab save card
+uilab unsave card
+uilab list --saved
+uilab list --unsaved
+uilab prune --days 30 --dry-run
+uilab prune
+```
+
+Revision refs accept `HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, or a 4+ char hash prefix. Restoring always creates a new revision so history is never destroyed.
+
 ## Find previews
 
 ```bash
@@ -214,7 +259,13 @@ pub const CORE_REFERENCE: str = r#"# Full command reference
 | `uilab login <token>` | Verify an agent key and save token + lab URL to config; `--token` also accepted |
 | `uilab logout` | Remove the saved token from config |
 | `uilab list [options]` | List previews; alias `ls` |
-| `uilab get <id> [--json]` | Print a preview's raw source (default) or full JSON record; alias `show` |
+| `uilab get <id> [--rev <ref>] [--json]` | Print a preview's raw source or past revision; alias `show <id> [ref]` or `<id>@<ref>` |
+| `uilab log <id> [-n <limit>] [--json]` | Show Git-like revision history (newest first) |
+| `uilab diff <id> [from] [to] [--json]` | Show unified diff (defaults to `HEAD~1..HEAD`) |
+| `uilab restore <id> <ref> [-m <msg>] [--json]` | Restore a past revision as a new revision; alias `revert` |
+| `uilab save <id> [--json]` | Pin preview so 30-day auto-cleanup skips it |
+| `uilab unsave <id> [--json]` | Unpin preview so it expires 30 days after last update |
+| `uilab prune [--days <n>] [--dry-run] [--json]` | Delete unsaved previews older than `n` days (default 30) |
 | `uilab publish <file> [options]` | Create or update a preview from a TSX file; alias `push` |
 | `uilab new <title> [--tags a,b]` | Create a preview with a starter template |
 | `uilab rename <id> <new title>` | Change title; alias `mv` |
@@ -234,10 +285,18 @@ pub const CORE_REFERENCE: str = r#"# Full command reference
 | `--search <text>`, `--q <text>` | list | Space-separated terms, all must match id/title/description/tags |
 | `--tag <a,b>`, `--tags <a,b>` | list | Comma-separated tags, all must be present |
 | `--mine` | list | Only previews owned by the authenticated user |
+| `--saved` | list | Only saved (pinned) previews |
+| `--unsaved` | list | Only unsaved previews |
 | `--id <id>` | publish | Upsert target; creates with this id if missing |
 | `--title <title>` | publish, new, rename | Title override / title |
 | `--description <text>` | publish | Description override; `""` clears on update |
 | `--tags <a,b>` | publish, new | Tags override; `""` clears on update |
+| `-m <text>`, `--message <text>` | publish, restore | Short message describing the revision (max 120 chars) |
+| `--save` | publish, new | Pin preview so 30-day auto-cleanup skips it |
+| `--rev <ref>` | get, show | Revision ref (`HEAD`, `HEAD^`, `HEAD~N`, `vN`, `N`, hash prefix) |
+| `-n <n>`, `--limit <n>` | log | Max revisions to return (1-100) |
+| `--days <n>` | prune | Age threshold in days (default 30) |
+| `--dry-run` | prune | List expired unsaved previews without deleting |
 | `--file <path>` | publish | File path alternative to the positional argument |
 | `--url <url>` | all remote commands | Lab base URL override (`UI_LAB_URL`) |
 | `--token <token>` | all remote commands | Agent key override (`UI_LAB_TOKEN`) |
@@ -251,8 +310,12 @@ Precedence: flags > environment (`UI_LAB_URL`, `UI_LAB_TOKEN`) > saved config > 
 
 ## JSON shapes
 
-- `list --json`: array of `{ id, title, description?, tags, file, updatedAt?, url, canManage? }`
-- `get --json`, `publish --json`, `new --json`, `rename --json`: `{ id, title, description?, tags, source, createdAt, updatedAt, file, url, canManage? }`
+- `list --json`: array of `{ id, title, description?, tags, file, updatedAt?, url, canManage?, version?, saved?, savedAt? }`
+- `get --json`, `publish --json`, `new --json`, `rename --json`, `restore --json`, `save --json`, `unsave --json`: `{ id, title, description?, tags, source, createdAt, updatedAt, file, url, canManage?, version?, saved?, savedAt? }`
+- `log --json`: `{ previewId, currentVersion, versions: [{ previewId, version, rev, title, description?, tags, message?, createdAt }] }`
+- `get --rev <ref> --json` / `show <id> <ref> --json`: `{ previewId, version, rev, title, description?, tags, source, message?, createdAt }`
+- `diff --json`: `{ previewId, from, to, fromRev, toRev, diff, changed }`
+- `prune --json`: `{ cutoff, olderThanDays, dryRun, deleted: [...] }`
 - `rm --json`: summary `{ id, title, description?, tags, file, updatedAt?, url, canManage? }`
 - `open --json`: `{ id, url }`
 - `login --json`: `{ url, loggedIn: true }`

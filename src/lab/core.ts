@@ -4,6 +4,13 @@ export { humanizeId, slugify };
 
 export const PREVIEW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const MAX_SOURCE_LENGTH = 200_000;
+export const MAX_MESSAGE_LENGTH = 120;
+export const MAX_REVISIONS_PER_PREVIEW = 50;
+export const DEFAULT_RETENTION_DAYS = 30;
+const DAY_MS = 86_400_000;
+const FNV64_OFFSET = 0xcbf29ce484222325n;
+const FNV64_PRIME = 0x100000001b3n;
+const FNV64_MASK = 0xffffffffffffffffn;
 
 export class LabError extends Error {
   status: number;
@@ -23,6 +30,9 @@ export type PreviewSummary = {
   file: string;
   updatedAt?: string;
   ownerId?: string;
+  version?: number;
+  saved?: boolean;
+  savedAt?: string;
 };
 
 export type PreviewRecord = {
@@ -34,6 +44,32 @@ export type PreviewRecord = {
   createdAt: string;
   updatedAt: string;
   ownerId?: string;
+  version?: number;
+  saved?: boolean;
+  savedAt?: string;
+};
+
+export type PreviewRevisionSummary = {
+  previewId: string;
+  version: number;
+  rev: string;
+  title: string;
+  description?: string;
+  tags: string[];
+  message?: string;
+  createdAt: string;
+  authorId?: string;
+};
+
+export type PreviewRevision = PreviewRevisionSummary & {
+  source: string;
+};
+
+export type PruneResult = {
+  cutoff: string;
+  olderThanDays: number;
+  dryRun: boolean;
+  deleted: PreviewSummary[];
 };
 
 export type PreviewMetadata = {
@@ -214,6 +250,170 @@ export function normalizeSource(input: unknown): string {
   return source;
 }
 
+export function normalizeMessage(input: unknown): string | undefined {
+  if (input === undefined || input === null) {
+    return undefined;
+  }
+  if (typeof input !== "string") {
+    throw new LabError("Message must be a string", 400);
+  }
+  const message = input.replace(/\s+/g, " ").trim();
+  if (message.length > MAX_MESSAGE_LENGTH) {
+    throw new LabError(
+      `Message must be ${MAX_MESSAGE_LENGTH} characters or fewer`,
+      400,
+    );
+  }
+  return message || undefined;
+}
+
+export function normalizeRetentionDays(input: unknown): number {
+  if (input === undefined || input === null || input === "") {
+    return DEFAULT_RETENTION_DAYS;
+  }
+  const num = typeof input === "string" ? Number(input) : input;
+  if (
+    typeof num !== "number" ||
+    !Number.isInteger(num) ||
+    num < 1 ||
+    num > 3650
+  ) {
+    throw new LabError("days must be an integer between 1 and 3650", 400);
+  }
+  return num;
+}
+
+export function computeRevisionHash(input: {
+  previewId: string;
+  version: number;
+  title: string;
+  description?: string;
+  tags: string[];
+  source: string;
+}): string {
+  const payload = JSON.stringify([
+    input.previewId,
+    input.version,
+    input.title,
+    input.description ?? "",
+    input.tags,
+    input.source,
+  ]);
+  const bytes = new TextEncoder().encode(payload);
+  let hash = FNV64_OFFSET;
+  for (const byte of bytes) {
+    hash ^= BigInt(byte);
+    hash = (hash * FNV64_PRIME) & FNV64_MASK;
+  }
+  return hash.toString(16).padStart(16, "0").slice(0, 7);
+}
+
+export function toRevisionSummary(
+  revision: PreviewRevision,
+): PreviewRevisionSummary {
+  const summary: PreviewRevisionSummary = {
+    previewId: revision.previewId,
+    version: revision.version,
+    rev: revision.rev,
+    title: revision.title,
+    tags: revision.tags,
+    createdAt: revision.createdAt,
+  };
+  if (revision.description) {
+    summary.description = revision.description;
+  }
+  if (revision.message) {
+    summary.message = revision.message;
+  }
+  if (revision.authorId) {
+    summary.authorId = revision.authorId;
+  }
+  return summary;
+}
+
+export function isExpiredUnsaved(
+  record: { saved?: boolean; updatedAt?: string },
+  nowMs: number,
+  olderThanDays: number = DEFAULT_RETENTION_DAYS,
+): boolean {
+  if (record.saved === true) {
+    return false;
+  }
+  if (!record.updatedAt) {
+    return false;
+  }
+  const updatedMs = Date.parse(record.updatedAt);
+  if (Number.isNaN(updatedMs)) {
+    return false;
+  }
+  return nowMs - updatedMs >= olderThanDays * DAY_MS;
+}
+
+export function resolveRevisionRef(
+  rawRef: string,
+  revisions: PreviewRevision[],
+  currentVersion: number,
+): PreviewRevision {
+  const ref = rawRef.trim();
+  if (!ref) {
+    throw new LabError("Revision reference is required", 400);
+  }
+  if (revisions.length === 0) {
+    throw new LabError(`Revision not found: ${ref}`, 404);
+  }
+  const byVersion = new Map<number, PreviewRevision>();
+  for (const revision of revisions) {
+    byVersion.set(revision.version, revision);
+  }
+  const upper = ref.toUpperCase();
+  if (upper === "HEAD") {
+    const head = byVersion.get(currentVersion) ?? revisions[0];
+    if (!head) {
+      throw new LabError(`Revision not found: ${ref}`, 404);
+    }
+    return head;
+  }
+  if (upper === "HEAD^") {
+    const target = byVersion.get(currentVersion - 1);
+    if (!target) {
+      throw new LabError(`Revision not found: ${ref}`, 404);
+    }
+    return target;
+  }
+  const headTilde = upper.match(/^HEAD~(\d+)$/);
+  if (headTilde?.[1]) {
+    const offset = Number(headTilde[1]);
+    const target = byVersion.get(currentVersion - offset);
+    if (!target) {
+      throw new LabError(`Revision not found: ${ref}`, 404);
+    }
+    return target;
+  }
+  const versionMatch = ref.match(/^[vVrR]?(\d+)$/);
+  if (versionMatch?.[1]) {
+    const version = Number(versionMatch[1]);
+    const target = byVersion.get(version);
+    if (!target) {
+      throw new LabError(`Revision not found: ${ref}`, 404);
+    }
+    return target;
+  }
+  if (/^[a-f0-9]{4,16}$/i.test(ref)) {
+    const prefix = ref.toLowerCase();
+    const matches = revisions.filter((item) =>
+      item.rev.toLowerCase().startsWith(prefix),
+    );
+    if (matches.length === 1 && matches[0]) {
+      return matches[0];
+    }
+    if (matches.length > 1) {
+      throw new LabError(`Ambiguous revision ref: ${ref}`, 400);
+    }
+    throw new LabError(`Revision not found: ${ref}`, 404);
+  }
+  throw new LabError(`Invalid revision ref: ${ref}`, 400);
+}
+
 export function slugForTitle(title: string): string {
   return slugify(title);
 }
@@ -231,6 +431,15 @@ export function toSummary(record: PreviewRecord): PreviewSummary {
   }
   if (record.ownerId) {
     summary.ownerId = record.ownerId;
+  }
+  if (record.version !== undefined) {
+    summary.version = record.version;
+  }
+  if (record.saved !== undefined) {
+    summary.saved = record.saved;
+  }
+  if (record.savedAt) {
+    summary.savedAt = record.savedAt;
   }
   return summary;
 }
