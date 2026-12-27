@@ -3,6 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import {
+  createLocalAssetStore,
   createPreview,
   deletePreview,
   getPreview,
@@ -16,7 +17,10 @@ import {
   updatePreview,
 } from "./scripts/lab-store.ts";
 import { handleLabApi } from "./server/api.ts";
+import { ASSET_UPLOAD_PATH_RE, readAssetUploadBody } from "./server/http.ts";
 import type { PreviewStore } from "./server/store-records.ts";
+
+const localAssetStore = createLocalAssetStore();
 
 const localStore: PreviewStore = {
   list: () => listPreviews(),
@@ -42,13 +46,13 @@ const localStore: PreviewStore = {
       message: input.message,
       saved: input.saved,
     }),
-  remove: (id) => deletePreview(id),
+  remove: (id) => deletePreview(id, undefined, { skipAssets: true }),
   listRevisions: (id) => listRevisions(id),
   getRevision: (id, ref) => getRevision(id, ref),
   restoreRevision: (id, ref, options) =>
     restoreRevision(id, ref, { message: options?.message }),
   setSaved: (id, saved) => setSaved(id, saved),
-  prune: (options) => prunePreviews(options),
+  prune: (options) => prunePreviews({ ...options, skipAssets: true }),
 };
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -108,18 +112,33 @@ function labApi(): Plugin {
             });
             return;
           }
+          const isAssetUpload =
+            method === "POST" && ASSET_UPLOAD_PATH_RE.test(pathname);
           const body =
             method === "POST" || method === "PUT" || method === "PATCH"
-              ? await readJsonBody(req)
+              ? isAssetUpload
+                ? await readAssetUploadBody(req, url)
+                : await readJsonBody(req)
               : undefined;
           const result = await handleLabApi(method, url, body, undefined, {
             store: localStore,
+            assetStore: localAssetStore,
             authenticate: async () => ({
               userId: "local",
               tokenType: "session_token",
             }),
             origin,
           });
+          if (result.rawBody !== undefined) {
+            res.statusCode = result.status;
+            if (result.headers) {
+              for (const [key, value] of Object.entries(result.headers)) {
+                res.setHeader(key, value);
+              }
+            }
+            res.end(Buffer.from(result.rawBody));
+            return;
+          }
           sendJson(res, result.status, result.body);
         } catch (error) {
           if (error instanceof LabError) {

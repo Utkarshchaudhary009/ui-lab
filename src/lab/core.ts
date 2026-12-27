@@ -3,14 +3,110 @@ import { humanizeId, slugify } from "./text.js";
 export { humanizeId, slugify };
 
 export const PREVIEW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+export const ASSET_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 export const MAX_SOURCE_LENGTH = 200_000;
 export const MAX_MESSAGE_LENGTH = 120;
 export const MAX_REVISIONS_PER_PREVIEW = 50;
+export const MAX_ASSET_BYTES = 4_000_000;
+export const MAX_ASSETS_PER_PREVIEW = 20;
+export const MAX_ASSET_FILENAME_LENGTH = 120;
 export const DEFAULT_RETENTION_DAYS = 30;
 const DAY_MS = 86_400_000;
 const FNV64_OFFSET = 0xcbf29ce484222325n;
 const FNV64_PRIME = 0x100000001b3n;
 const FNV64_MASK = 0xffffffffffffffffn;
+const MIME_TYPE_PATTERN =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+const EXTENSION_CONTENT_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  bmp: "image/bmp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  pdf: "application/pdf",
+  json: "application/json",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  xml: "application/xml",
+  zip: "application/zip",
+  gz: "application/gzip",
+  tar: "application/x-tar",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  html: "text/html",
+  htm: "text/html",
+  css: "text/css",
+  js: "text/javascript",
+  mjs: "text/javascript",
+};
+
+const INLINE_SAFE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/svg+xml",
+  "image/x-icon",
+  "image/bmp",
+  "image/tiff",
+  "application/pdf",
+  "text/plain",
+  "text/csv",
+  "application/json",
+  "video/mp4",
+  "video/webm",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/ogg",
+  "font/woff",
+  "font/woff2",
+  "font/ttf",
+  "font/otf",
+]);
+
+export type AssetStorageBackend = "mongo" | "local" | "memory";
+
+export type PreviewAsset = {
+  id: string;
+  previewId: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  sha256: string;
+  storage: AssetStorageBackend;
+  storageKey: string;
+  createdAt: string;
+  ownerId?: string;
+};
+
+export type PreviewAssetInfo = {
+  id: string;
+  previewId: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  sha256: string;
+  storage: AssetStorageBackend;
+  url: string;
+  createdAt: string;
+};
 
 export class LabError extends Error {
   status: number;
@@ -453,4 +549,142 @@ export function renameSourceTitle(source: string, title: string): string {
     pattern,
     (_match, prefix: string) => `${prefix}${JSON.stringify(title)}`,
   );
+}
+
+export function validateAssetId(id: unknown): string {
+  if (
+    typeof id !== "string" ||
+    !ASSET_ID_PATTERN.test(id) ||
+    id.includes("..")
+  ) {
+    throw new LabError(`Invalid asset id: ${JSON.stringify(id)}`, 400);
+  }
+  return id;
+}
+
+function stripFilenameControls(name: string): string {
+  let out = "";
+  for (let i = 0; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += name[i];
+    }
+  }
+  return out;
+}
+
+export function normalizeAssetFilename(input: unknown): string {
+  if (typeof input !== "string") {
+    throw new LabError("Filename is required", 400);
+  }
+  const normalized = input.replace(/\\/g, "/");
+  const base = normalized.split("/").pop() ?? "";
+  const cleaned = stripFilenameControls(base).replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned === "." || cleaned === "..") {
+    throw new LabError("Filename is required", 400);
+  }
+  if (cleaned.length > MAX_ASSET_FILENAME_LENGTH) {
+    throw new LabError(
+      `Filename must be ${MAX_ASSET_FILENAME_LENGTH} characters or fewer`,
+      400,
+    );
+  }
+  return cleaned;
+}
+
+export function inferContentType(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  if (dot < 0 || dot === filename.length - 1) {
+    return "application/octet-stream";
+  }
+  const ext = filename.slice(dot + 1).toLowerCase();
+  return EXTENSION_CONTENT_TYPES[ext] ?? "application/octet-stream";
+}
+
+export function normalizeContentType(input: unknown, filename: string): string {
+  if (typeof input === "string") {
+    const base = input.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (
+      base &&
+      base !== "application/octet-stream" &&
+      MIME_TYPE_PATTERN.test(base)
+    ) {
+      return base;
+    }
+    if (base && !MIME_TYPE_PATTERN.test(base)) {
+      throw new LabError(`Invalid content type: ${base}`, 400);
+    }
+  }
+  return inferContentType(filename);
+}
+
+export function isInlineSafeContentType(contentType: string): boolean {
+  return INLINE_SAFE_TYPES.has(contentType.toLowerCase());
+}
+
+export function isImageContentType(contentType: string): boolean {
+  return contentType.toLowerCase().startsWith("image/");
+}
+
+export function assetRelativeUrl(previewId: string, assetId: string): string {
+  return `/api/lab/previews/${encodeURIComponent(previewId)}/assets/${encodeURIComponent(assetId)}`;
+}
+
+export function toAssetInfo(
+  asset: PreviewAsset,
+  origin?: string,
+): PreviewAssetInfo {
+  const relative = assetRelativeUrl(asset.previewId, asset.id);
+  const url = origin ? `${origin.replace(/\/+$/, "")}${relative}` : relative;
+  return {
+    id: asset.id,
+    previewId: asset.previewId,
+    filename: asset.filename,
+    contentType: asset.contentType,
+    size: asset.size,
+    sha256: asset.sha256,
+    storage: asset.storage,
+    url,
+    createdAt: asset.createdAt,
+  };
+}
+
+export function assetStemAndExtension(filename: string): {
+  stem: string;
+  ext: string;
+} {
+  const dot = filename.lastIndexOf(".");
+  if (dot <= 0 || dot === filename.length - 1) {
+    return { stem: filename, ext: "" };
+  }
+  const rawExt = filename.slice(dot + 1).toLowerCase();
+  const ext = /^[a-z0-9]{1,10}$/.test(rawExt) ? `.${rawExt}` : "";
+  return { stem: filename.slice(0, dot), ext };
+}
+
+export function makeAssetId(filename: string, suffix: string): string {
+  const { stem, ext } = assetStemAndExtension(filename);
+  const safeSuffix =
+    suffix
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "")
+      .slice(0, 8) || "asset";
+  const maxStemLen = Math.max(8, 79 - ext.length - safeSuffix.length - 1);
+  const cleanStem =
+    slugify(stem).slice(0, maxStemLen).replace(/-+$/, "") || "file";
+  const candidate = `${cleanStem}-${safeSuffix}${ext}`;
+  return validateAssetId(candidate);
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

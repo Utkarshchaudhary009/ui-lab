@@ -1,6 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { DEFAULT_RETENTION_DAYS, LabError } from "../src/lab/core.js";
+import {
+  DEFAULT_RETENTION_DAYS,
+  LabError,
+  MAX_ASSET_BYTES,
+} from "../src/lab/core.js";
 import {
   createAgentKeyAuthenticate,
   createAgentKeyService,
@@ -8,7 +12,8 @@ import {
   createMongoAgentKeyStore,
   handleAgentKeysApi,
 } from "./agent-keys.js";
-import { handleLabApi } from "./api.js";
+import { handleLabApi, type UploadedAssetPayload } from "./api.js";
+import { type AssetStore, createMongoAssetStore } from "./asset-store.js";
 import { createClerkAuth } from "./auth.js";
 import { discoveryKindForPath, serveDiscoveryRequest } from "./discovery.js";
 import { createGitHubStore } from "./github-store.js";
@@ -16,6 +21,8 @@ import { serveMcpRequest } from "./mcp.js";
 import { createMongoStore } from "./mongo-store.js";
 
 const MAX_BODY_BYTES = 300_000;
+const MAX_ASSET_BODY_BYTES = 5_800_000;
+export const ASSET_UPLOAD_PATH_RE = /^\/api\/lab\/previews\/[^/]+\/assets\/?$/;
 
 function originFromRequest(req: IncomingMessage): string {
   const forwardedProto = req.headers["x-forwarded-proto"];
@@ -55,6 +62,17 @@ function storeFromEnv() {
   });
 }
 
+function assetStoreFromEnv(): AssetStore | undefined {
+  const mongoUri = process.env.MONGODB_URI;
+  if (!mongoUri) {
+    return undefined;
+  }
+  return createMongoAssetStore({
+    uri: mongoUri,
+    dbName: process.env.LAB_MONGODB_DB || "ui-lab",
+  });
+}
+
 function agentKeyServiceFromEnv() {
   const mongoUri = process.env.MONGODB_URI;
   if (!mongoUri) {
@@ -69,7 +87,120 @@ function agentKeyServiceFromEnv() {
   });
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readRawBytes(
+  req: IncomingMessage,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const parsedBody = (req as IncomingMessage & { body?: unknown }).body;
+  if (parsedBody !== undefined) {
+    if (Buffer.isBuffer(parsedBody)) {
+      if (parsedBody.byteLength > maxBytes) {
+        throw new LabError("Request body too large", 413);
+      }
+      return new Uint8Array(parsedBody);
+    }
+    if (parsedBody instanceof Uint8Array) {
+      if (parsedBody.byteLength > maxBytes) {
+        throw new LabError("Request body too large", 413);
+      }
+      return parsedBody;
+    }
+    if (typeof parsedBody === "string") {
+      const buf = Buffer.from(parsedBody, "latin1");
+      if (buf.byteLength > maxBytes) {
+        throw new LabError("Request body too large", 413);
+      }
+      return new Uint8Array(buf);
+    }
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > maxBytes) {
+      throw new LabError("Request body too large", 413);
+    }
+    chunks.push(buffer);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+export async function readAssetUploadBody(
+  req: IncomingMessage,
+  url: URL,
+): Promise<unknown> {
+  const rawContentType =
+    typeof req.headers["content-type"] === "string"
+      ? req.headers["content-type"]
+      : "";
+  const lowerType = rawContentType.toLowerCase();
+  if (lowerType.startsWith("multipart/form-data")) {
+    const bytes = await readRawBytes(req, MAX_ASSET_BODY_BYTES);
+    const request = new Request(url.toString(), {
+      method: "POST",
+      headers: { "Content-Type": rawContentType },
+      body: Buffer.from(bytes),
+    });
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      throw new LabError("Invalid multipart form upload", 400);
+    }
+    const file = formData.get("file");
+    if (!(file instanceof File)) {
+      throw new LabError("Upload must include a 'file' field", 400);
+    }
+    if (file.size > MAX_ASSET_BYTES) {
+      throw new LabError(
+        `File must be ${Math.floor(MAX_ASSET_BYTES / 1_000_000)} MB or smaller`,
+        413,
+      );
+    }
+    const customName = formData.get("filename");
+    const customType = formData.get("contentType");
+    const payload: UploadedAssetPayload = {
+      filename:
+        typeof customName === "string" && customName.trim()
+          ? customName
+          : file.name,
+      contentType:
+        typeof customType === "string" && customType.trim()
+          ? customType
+          : file.type || undefined,
+      data: new Uint8Array(await file.arrayBuffer()),
+    };
+    return payload;
+  }
+  if (lowerType.startsWith("application/json") || !rawContentType) {
+    return readBody(req, MAX_ASSET_BODY_BYTES);
+  }
+  const data = await readRawBytes(req, MAX_ASSET_BYTES);
+  const headerName = req.headers["x-filename"];
+  const rawFilename =
+    url.searchParams.get("filename") ||
+    (typeof headerName === "string" ? decodeHeaderFilename(headerName) : "") ||
+    "upload";
+  return {
+    filename: rawFilename,
+    contentType: rawContentType,
+    data,
+  } satisfies UploadedAssetPayload;
+}
+
+function decodeHeaderFilename(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function readBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<unknown> {
   const parsedBody = (req as IncomingMessage & { body?: unknown }).body;
   if (parsedBody !== undefined) {
     if (typeof parsedBody === "string") {
@@ -96,7 +227,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       throw new LabError("Request body too large", 413);
     }
     chunks.push(buffer);
@@ -148,9 +279,13 @@ export async function serveLabRequest(
     return;
   }
   try {
+    const isAssetUpload =
+      method === "POST" && ASSET_UPLOAD_PATH_RE.test(url.pathname);
     const body =
       method === "POST" || method === "PUT" || method === "PATCH"
-        ? await readBody(req)
+        ? isAssetUpload
+          ? await readAssetUploadBody(req, url)
+          : await readBody(req)
         : undefined;
     const auth = createClerkAuth({
       secretKey: process.env.CLERK_SECRET_KEY,
@@ -182,9 +317,11 @@ export async function serveLabRequest(
         ? req.headers.authorization
         : undefined;
 
+    const assetStore = assetStoreFromEnv();
     if (url.pathname.replace(/\/+$/, "") === "/api/mcp") {
       await serveMcpRequest(req, res, {
         store: storeFromEnv(),
+        assetStore,
         authenticateForResource,
         origin,
         body,
@@ -193,17 +330,38 @@ export async function serveLabRequest(
     }
 
     const isKeysRoute = /^\/api\/lab\/keys(?:\/|$)/.test(url.pathname);
-    const result = isKeysRoute
-      ? await handleAgentKeysApi(method, url, body, authorization, {
+    if (isKeysRoute) {
+      const keyResult = await handleAgentKeysApi(
+        method,
+        url,
+        body,
+        authorization,
+        {
           authenticate,
           service: agentKeyServiceFromEnv(),
           origin,
-        })
-      : await handleLabApi(method, url, body, authorization, {
-          store: storeFromEnv(),
-          authenticate,
-          origin,
-        });
+        },
+      );
+      sendJson(res, keyResult.status, keyResult.body);
+      return;
+    }
+    const result = await handleLabApi(method, url, body, authorization, {
+      store: storeFromEnv(),
+      assetStore,
+      authenticate,
+      origin,
+    });
+    if (result.rawBody !== undefined) {
+      res.statusCode = result.status;
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      if (result.headers) {
+        for (const [key, value] of Object.entries(result.headers)) {
+          res.setHeader(key, value);
+        }
+      }
+      res.end(Buffer.from(result.rawBody));
+      return;
+    }
     sendJson(res, result.status, result.body);
   } catch (error) {
     if (error instanceof LabError) {
@@ -259,9 +417,15 @@ export async function serveCronPrune(
   }
   try {
     const store = storeFromEnv();
+    const assetStore = assetStoreFromEnv();
     const result = await store.prune({
       olderThanDays: DEFAULT_RETENTION_DAYS,
     });
+    if (!result.dryRun && assetStore) {
+      for (const item of result.deleted) {
+        await assetStore.removeAllForPreview(item.id);
+      }
+    }
     sendJson(res, 200, result);
   } catch (error) {
     if (error instanceof LabError) {

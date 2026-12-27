@@ -1,11 +1,15 @@
 import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { inferContentType, type PreviewAssetInfo } from "../src/lab/core";
 import { diffRevisions } from "../src/lab/diff";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter";
 import {
   createPreview,
+  deleteAsset,
   deletePreview,
   getPreview,
   getRevision,
+  listAssets,
   listPreviews,
   listRevisions,
   type PreviewRecord,
@@ -18,6 +22,7 @@ import {
   renamePreview,
   restoreRevision,
   setSaved,
+  uploadAsset,
 } from "./lab-store";
 
 const DEFAULT_URL = "http://localhost:5173";
@@ -56,6 +61,10 @@ Local (default, edits previews/<id>.tsx):
   bun run lab rename <id> <new title>
   bun run lab rm <id>
   bun run lab open <id>
+  bun run lab asset upload <id> <file> [--name <filename>] [--type <mime>] [--json]
+  bun run lab asset list <id> [--json]
+  bun run lab asset rm <id> <asset-id> [--json]
+  bun run lab assets <id> [--json]
 
 Remote (set UI_LAB_URL and UI_LAB_TOKEN, or pass --url and --token):
   bun run lab publish ./card.tsx --title "Pricing card" --tags marketing,card -m "Initial"
@@ -105,6 +114,8 @@ const VALUE_FLAGS = new Set([
   "rev",
   "limit",
   "days",
+  "name",
+  "type",
 ]);
 
 export function listSearchParams(flags: Map<string, string>): URLSearchParams {
@@ -804,6 +815,149 @@ async function main(): Promise<void> {
     }
     console.log(`Deleted ${preview.file}`);
     return;
+  }
+
+  if (command === "assets" || command === "asset") {
+    const sub = command === "assets" ? "list" : (rest[0] ?? "list");
+    const args = command === "assets" ? rest : rest.slice(1);
+    if (sub === "list" || sub === "ls") {
+      const [id] = args;
+      if (!id) {
+        throw new Error("Usage: bun run lab asset list <id> [--json]");
+      }
+      if (isRemote(flags)) {
+        const result = await remoteRequest<{
+          previewId: string;
+          assets: PreviewAssetInfo[];
+        }>(flags, "GET", `/api/lab/previews/${encodeURIComponent(id)}/assets`);
+        if (flags.has("json")) {
+          console.log(JSON.stringify(result.assets, null, 2));
+          return;
+        }
+        if (result.assets.length === 0) {
+          console.log(`No files linked to ${id}.`);
+          return;
+        }
+        for (const asset of result.assets) {
+          console.log(
+            `${asset.id.padEnd(32)} ${asset.contentType.padEnd(24)} ${asset.size} B  ${asset.url}`,
+          );
+        }
+        return;
+      }
+      const assets = await listAssets(id);
+      const formatted = assets.map((asset) => ({
+        id: asset.id,
+        previewId: asset.previewId,
+        filename: asset.filename,
+        contentType: asset.contentType,
+        size: asset.size,
+        sha256: asset.sha256,
+        storage: asset.storage,
+        url: `/api/lab/previews/${encodeURIComponent(id)}/assets/${encodeURIComponent(asset.id)}`,
+        createdAt: asset.createdAt,
+      }));
+      if (flags.has("json")) {
+        console.log(JSON.stringify(formatted, null, 2));
+        return;
+      }
+      if (formatted.length === 0) {
+        console.log(`No files linked to ${id}.`);
+        return;
+      }
+      for (const asset of formatted) {
+        console.log(
+          `${asset.id.padEnd(32)} ${asset.contentType.padEnd(24)} ${asset.size} B  ${asset.url}`,
+        );
+      }
+      return;
+    }
+    if (sub === "upload" || sub === "add") {
+      const [id, filePathArg] = args;
+      const filePath = flags.get("file") ?? filePathArg;
+      if (!id || !filePath) {
+        throw new Error(
+          "Usage: bun run lab asset upload <id> <file> [--name <filename>] [--type <mime>] [--json]",
+        );
+      }
+      const data = new Uint8Array(await readFile(filePath));
+      const filename = flags.get("name") ?? path.basename(filePath);
+      const contentType = flags.get("type") ?? inferContentType(filename);
+      if (isRemote(flags)) {
+        const result = await remoteRequest<{ asset: PreviewAssetInfo }>(
+          flags,
+          "POST",
+          `/api/lab/previews/${encodeURIComponent(id)}/assets`,
+          {
+            filename,
+            contentType,
+            dataBase64: Buffer.from(data).toString("base64"),
+          },
+        );
+        if (flags.has("json")) {
+          console.log(JSON.stringify(result.asset, null, 2));
+          return;
+        }
+        console.log(`Uploaded ${result.asset.filename}`);
+        console.log(`URL ${result.asset.url}`);
+        return;
+      }
+      await getPreview(id);
+      const asset = await uploadAsset({
+        previewId: id,
+        filename,
+        contentType,
+        data,
+      });
+      const info: PreviewAssetInfo = {
+        id: asset.id,
+        previewId: asset.previewId,
+        filename: asset.filename,
+        contentType: asset.contentType,
+        size: asset.size,
+        sha256: asset.sha256,
+        storage: asset.storage,
+        url: `/api/lab/previews/${encodeURIComponent(id)}/assets/${encodeURIComponent(asset.id)}`,
+        createdAt: asset.createdAt,
+      };
+      if (flags.has("json")) {
+        console.log(JSON.stringify(info, null, 2));
+        return;
+      }
+      console.log(`Uploaded ${info.filename}`);
+      console.log(`URL ${info.url}`);
+      return;
+    }
+    if (sub === "rm" || sub === "delete") {
+      const [id, assetId] = args;
+      if (!id || !assetId) {
+        throw new Error("Usage: bun run lab asset rm <id> <asset-id> [--json]");
+      }
+      if (isRemote(flags)) {
+        const result = await remoteRequest<{ asset: PreviewAssetInfo }>(
+          flags,
+          "DELETE",
+          `/api/lab/previews/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}`,
+        );
+        if (flags.has("json")) {
+          console.log(JSON.stringify(result.asset, null, 2));
+          return;
+        }
+        console.log(`Deleted ${result.asset.id}`);
+        return;
+      }
+      await getPreview(id);
+      const asset = await deleteAsset(id, assetId);
+      if (flags.has("json")) {
+        console.log(JSON.stringify(asset, null, 2));
+        return;
+      }
+      console.log(`Deleted ${asset.id}`);
+      return;
+    }
+    throw new Error(
+      `Unknown asset command: ${sub}. Expected upload, list, or rm.`,
+    );
   }
 
   if (command === "open") {

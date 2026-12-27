@@ -1,8 +1,11 @@
 import type {
+  PreviewAssetInfo,
   PreviewRecord,
   PreviewRevisionSummary,
   PreviewSummary,
 } from "./core";
+
+export type LabAsset = PreviewAssetInfo;
 
 export type LabPreview = Omit<PreviewRecord, "ownerId"> & {
   file: string;
@@ -55,7 +58,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  if (init?.body !== undefined && !headers.has("Content-Type")) {
+  if (
+    init?.body !== undefined &&
+    !(init.body instanceof FormData) &&
+    !headers.has("Content-Type")
+  ) {
     headers.set("Content-Type", "application/json");
   }
   const response = await fetch(url, { ...init, headers });
@@ -196,4 +203,42 @@ export async function revokeAgentKey(id: string): Promise<LabAgentKey> {
     { method: "DELETE" },
   );
   return data.key;
+}
+
+export async function fetchPreviewAssets(id: string): Promise<LabAsset[]> {
+  const data = await request<{ previewId: string; assets: LabAsset[] }>(
+    `/api/lab/previews/${encodeURIComponent(id)}/assets`,
+  );
+  return data.assets;
+}
+
+export async function uploadPreviewAsset(
+  id: string,
+  file: File,
+): Promise<LabAsset> {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("filename", file.name);
+  if (file.type) {
+    form.set("contentType", file.type);
+  }
+  const data = await request<{ asset: LabAsset }>(
+    `/api/lab/previews/${encodeURIComponent(id)}/assets`,
+    {
+      method: "POST",
+      body: form,
+    },
+  );
+  return data.asset;
+}
+
+export async function deletePreviewAsset(
+  id: string,
+  assetId: string,
+): Promise<LabAsset> {
+  const data = await request<{ asset: LabAsset }>(
+    `/api/lab/previews/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}`,
+    { method: "DELETE" },
+  );
+  return data.asset;
 }

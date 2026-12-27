@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { type ApiResponse, handleLabApi } from "./api.js";
+import type { AssetStore } from "./asset-store.js";
 import type {
   Authenticate,
   AuthenticateForResource,
@@ -11,7 +12,7 @@ import type {
 import type { PreviewStore } from "./github-store.js";
 
 const SERVER_INSTRUCTIONS =
-  "UI Lab publishes React UI previews and returns live URLs with simple Git-like versioning. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. Every update creates a revision (v1, v2, ...) you can inspect with list_versions, compare with diff_preview, and roll back with restore_preview. Previews are unsaved by default and auto-deleted after 30 days unless pinned with set_saved.";
+  "UI Lab publishes React UI previews and returns live URLs with simple Git-like versioning and linked file/image assets. A preview is one TSX source with a default-exported React component, optional `export const meta = { title, description, tags }`, Tailwind CSS classes, and imports limited to `react` and `lucide-react`. Upload images and files linked to a preview with upload_asset (referenced inside TSX via the returned `/api/lab/previews/<id>/assets/<assetId>` url); deleting or pruning a preview automatically deletes all its linked assets. Every update creates a revision (v1, v2, ...) you can inspect with list_versions, compare with diff_preview, and roll back with restore_preview. Previews are unsaved by default and auto-deleted after 30 days unless pinned with set_saved.";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -45,6 +46,7 @@ function resultFor(response: ApiResponse): ToolResult {
 
 export type LabMcpDeps = {
   store: PreviewStore;
+  assetStore?: AssetStore;
   origin: string;
   user: AuthUser;
 };
@@ -64,6 +66,7 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
   ): Promise<ApiResponse> {
     return handleLabApi(method, new URL(path, origin), body, undefined, {
       store: deps.store,
+      assetStore: deps.assetStore,
       authenticate,
       origin,
     });
@@ -432,11 +435,93 @@ export function createLabMcpServer(deps: LabMcpDeps): McpServer {
       resultFor(await callApi("POST", "/api/lab/prune", { days, dryRun })),
   );
 
+  server.registerTool(
+    "list_assets",
+    {
+      title: "List preview assets",
+      description:
+        "List uploaded images and files linked to a preview, with their relative URLs for use in TSX.",
+      inputSchema: { id: z.string().min(1).describe("Preview id") },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id }) =>
+      resultFor(
+        await callApi(
+          "GET",
+          `/api/lab/previews/${encodeURIComponent(id)}/assets`,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "upload_asset",
+    {
+      title: "Upload preview asset",
+      description:
+        "Upload an image or other file (max 4 MB, up to 20 per preview) linked to a preview you own. Use the returned `asset.url` in preview TSX. Linked assets are automatically deleted when the preview is deleted or pruned.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        filename: z
+          .string()
+          .min(1)
+          .describe("Original filename, e.g. hero.png"),
+        dataBase64: z
+          .string()
+          .min(1)
+          .describe("Base64-encoded file bytes (or data URI)"),
+        contentType: z
+          .string()
+          .optional()
+          .describe("Optional MIME type; inferred from filename if omitted"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ id, filename, dataBase64, contentType }) =>
+      resultFor(
+        await callApi(
+          "POST",
+          `/api/lab/previews/${encodeURIComponent(id)}/assets`,
+          { filename, dataBase64, contentType },
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "delete_asset",
+    {
+      title: "Delete preview asset",
+      description: "Delete a single uploaded asset from a preview you own.",
+      inputSchema: {
+        id: z.string().min(1).describe("Preview id"),
+        assetId: z.string().min(1).describe("Asset id"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ id, assetId }) =>
+      resultFor(
+        await callApi(
+          "DELETE",
+          `/api/lab/previews/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}`,
+        ),
+      ),
+  );
+
   return server;
 }
 
 export type ServeMcpDeps = {
   store: PreviewStore;
+  assetStore?: AssetStore;
   authenticateForResource: AuthenticateForResource;
   origin: string;
   body?: unknown;
@@ -494,7 +579,12 @@ export async function serveMcpRequest(
   );
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
 
-  const server = createLabMcpServer({ store: deps.store, origin, user });
+  const server = createLabMcpServer({
+    store: deps.store,
+    assetStore: deps.assetStore,
+    origin,
+    user,
+  });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

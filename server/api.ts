@@ -1,21 +1,37 @@
 import {
+  isInlineSafeContentType,
   LabError,
+  MAX_ASSET_BYTES,
+  normalizeAssetFilename,
+  type PreviewAsset,
   type PreviewRecord,
   type PreviewSummary,
+  toAssetInfo,
+  validateAssetId,
   validateId,
 } from "../src/lab/core.js";
 import { diffRevisions } from "../src/lab/diff.js";
 import { applyPreviewFilters, parsePreviewFilters } from "../src/lab/filter.js";
+import type { AssetStore } from "./asset-store.js";
 import type { Authenticate, AuthUser } from "./auth.js";
 import type { CreateInput, PreviewStore, UpdateInput } from "./github-store.js";
 
 export type ApiResponse = {
   status: number;
   body: unknown;
+  rawBody?: Uint8Array;
+  headers?: Record<string, string>;
+};
+
+export type UploadedAssetPayload = {
+  filename: string;
+  contentType?: string;
+  data: Uint8Array;
 };
 
 export type ApiDeps = {
   store: PreviewStore;
+  assetStore?: AssetStore;
   authenticate?: Authenticate;
   origin: string;
 };
@@ -142,6 +158,77 @@ function parseOptionalDryRun(
   throw new LabError("dryRun must be true or false", 400);
 }
 
+function isUploadedAssetPayload(body: unknown): body is UploadedAssetPayload {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "filename" in body &&
+    "data" in body &&
+    (body as { data?: unknown }).data instanceof Uint8Array
+  );
+}
+
+function decodeBase64Bytes(raw: unknown): Uint8Array {
+  if (typeof raw !== "string") {
+    throw new LabError("dataBase64 is required", 400);
+  }
+  const stripped = raw.replace(/^data:[^;,]+;base64,/i, "").replace(/\s+/g, "");
+  if (!stripped) {
+    throw new LabError("Uploaded file is empty", 400);
+  }
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
+    throw new LabError("Invalid base64 file data", 400);
+  }
+  const maxEncodedLength = Math.ceil(MAX_ASSET_BYTES / 3) * 4 + 4;
+  if (stripped.length > maxEncodedLength) {
+    throw new LabError(
+      `File must be ${Math.floor(MAX_ASSET_BYTES / 1_000_000)} MB or smaller`,
+      413,
+    );
+  }
+  return new Uint8Array(Buffer.from(stripped, "base64"));
+}
+
+function contentDispositionFor(
+  asset: PreviewAsset,
+  forceDownload: boolean,
+): string {
+  const safeName = normalizeAssetFilename(asset.filename).replace(
+    /["\\]/g,
+    "_",
+  );
+  const mode =
+    forceDownload || !isInlineSafeContentType(asset.contentType)
+      ? "attachment"
+      : "inline";
+  return `${mode}; filename="${safeName}"`;
+}
+
+function assetResponseHeaders(
+  asset: PreviewAsset,
+  forceDownload: boolean,
+): Record<string, string> {
+  return {
+    "Content-Type": asset.contentType,
+    "Content-Length": String(asset.size),
+    "Content-Disposition": contentDispositionFor(asset, forceDownload),
+    ETag: `"${asset.sha256}"`,
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  };
+}
+
+function requireAssetStore(store: AssetStore | undefined): AssetStore {
+  if (!store) {
+    throw new LabError(
+      "File uploads require MONGODB_URI to be configured",
+      503,
+    );
+  }
+  return store;
+}
+
 export async function handleLabApi(
   method: string,
   url: URL,
@@ -225,9 +312,15 @@ export async function handleLabApi(
         const existing = await deps.store.get(id);
         assertCanManage(existing);
         const removed = await deps.store.remove(id);
+        const deletedAssets = deps.assetStore
+          ? await deps.assetStore.removeAllForPreview(id)
+          : 0;
         return {
           status: 200,
-          body: { preview: withSummaryUrl(removed, origin, currentUser) },
+          body: {
+            preview: withSummaryUrl(removed, origin, currentUser),
+            ...(deps.assetStore ? { deletedAssets } : {}),
+          },
         };
       }
       throw new LabError("Method not allowed", 405);
@@ -250,6 +343,11 @@ export async function handleLabApi(
         dryRun,
         ownerId: currentUser.userId,
       });
+      if (!result.dryRun && deps.assetStore) {
+        for (const item of result.deleted) {
+          await deps.assetStore.removeAllForPreview(item.id);
+        }
+      }
       return {
         status: 200,
         body: {
@@ -399,6 +497,93 @@ export async function handleLabApi(
       };
     }
 
+    const assetsMatch = pathname.match(
+      /^\/api\/lab\/previews\/([^/]+)\/assets$/,
+    );
+    if (assetsMatch?.[1]) {
+      const id = safeDecode(assetsMatch[1], "preview id");
+      validateId(id);
+      const assetStore = requireAssetStore(deps.assetStore);
+      if (method === "GET") {
+        await deps.store.get(id);
+        const assets = await assetStore.list(id);
+        return {
+          status: 200,
+          body: {
+            previewId: id,
+            assets: assets.map((item) => toAssetInfo(item)),
+          },
+        };
+      }
+      if (method === "POST") {
+        const currentUser = requireUser();
+        const existing = await deps.store.get(id);
+        assertCanManage(existing);
+        let filename: string;
+        let contentType: string | undefined;
+        let data: Uint8Array;
+        if (isUploadedAssetPayload(body)) {
+          filename = body.filename;
+          contentType = body.contentType;
+          data = body.data;
+        } else {
+          const parsedBody = parseBodyObject(body);
+          filename =
+            typeof parsedBody.filename === "string" ? parsedBody.filename : "";
+          contentType =
+            typeof parsedBody.contentType === "string"
+              ? parsedBody.contentType
+              : undefined;
+          data = decodeBase64Bytes(parsedBody.dataBase64);
+        }
+        const asset = await assetStore.upload({
+          previewId: id,
+          filename,
+          contentType,
+          data,
+          ownerId: currentUser.userId,
+        });
+        return {
+          status: 201,
+          body: { asset: toAssetInfo(asset) },
+        };
+      }
+      throw new LabError("Method not allowed", 405);
+    }
+
+    const assetItemMatch = pathname.match(
+      /^\/api\/lab\/previews\/([^/]+)\/assets\/([^/]+)$/,
+    );
+    if (assetItemMatch?.[1] && assetItemMatch[2]) {
+      const id = safeDecode(assetItemMatch[1], "preview id");
+      const assetId = safeDecode(assetItemMatch[2], "asset id");
+      validateId(id);
+      validateAssetId(assetId);
+      const assetStore = requireAssetStore(deps.assetStore);
+      if (method === "GET") {
+        await deps.store.get(id);
+        const download = await assetStore.get(id, assetId);
+        const forceDownload = url.searchParams.get("download") === "1";
+        return {
+          status: 200,
+          body: null,
+          rawBody: download.data,
+          headers: assetResponseHeaders(download.asset, forceDownload),
+        };
+      }
+      if (method === "DELETE") {
+        requireUser();
+        const existing = await deps.store.get(id);
+        assertCanManage(existing);
+        const removed = await assetStore.remove(id, assetId);
+        return {
+          status: 200,
+          body: { asset: toAssetInfo(removed) },
+        };
+      }
+      throw new LabError("Method not allowed", 405);
+    }
+
     const match = pathname.match(/^\/api\/lab\/previews\/([^/]+)$/);
     if (!match?.[1]) {
       throw new LabError("Not found", 404);
@@ -432,9 +617,15 @@ export async function handleLabApi(
       const existing = await deps.store.get(id);
       assertCanManage(existing);
       const removed = await deps.store.remove(id);
+      const deletedAssets = deps.assetStore
+        ? await deps.assetStore.removeAllForPreview(id)
+        : 0;
       return {
         status: 200,
-        body: { preview: withSummaryUrl(removed, origin, currentUser) },
+        body: {
+          preview: withSummaryUrl(removed, origin, currentUser),
+          ...(deps.assetStore ? { deletedAssets } : {}),
+        },
       };
     }
     throw new LabError("Method not allowed", 405);

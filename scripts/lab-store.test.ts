@@ -5,10 +5,13 @@ import path from "node:path";
 import { humanizeId, slugify } from "../src/lab/text";
 import {
   createPreview,
+  deleteAsset,
   deletePreview,
+  getAsset,
   getPreview,
   getRevision,
   LabError,
+  listAssets,
   listPreviews,
   listRevisions,
   normalizeTags,
@@ -22,6 +25,7 @@ import {
   setSaved,
   templateFor,
   updatePreview,
+  uploadAsset,
 } from "./lab-store";
 
 const dirs: string[] = [];
@@ -265,5 +269,56 @@ describe("preview store CRUD", () => {
     const pruned = await prunePreviews({ olderThanDays: 30 }, dir);
     expect(pruned.deleted.map((item) => item.id)).toEqual(["old"]);
     expect((await listPreviews(dir)).map((item) => item.id)).toEqual(["card"]);
+  });
+
+  test("stores linked local assets, moves on rename, and deletes on preview delete and prune", async () => {
+    const dir = await tempDir();
+    await createPreview({ id: "card", title: "Card" }, dir);
+    const asset = await uploadAsset(
+      {
+        previewId: "card",
+        filename: "logo.png",
+        data: new Uint8Array([1, 2, 3, 4]),
+      },
+      dir,
+    );
+    expect((await listAssets("card", dir)).map((item) => item.id)).toEqual([
+      asset.id,
+    ]);
+    const got = await getAsset("card", asset.id, dir);
+    expect(Array.from(got.data)).toEqual([1, 2, 3, 4]);
+
+    const renamed = await renamePreview("card", "Hero Card", dir);
+    expect(renamed.id).toBe("hero-card");
+    expect((await listAssets("card", dir)).length).toBe(0);
+    expect((await listAssets("hero-card", dir)).length).toBe(1);
+
+    await deleteAsset("hero-card", asset.id, dir);
+    expect((await listAssets("hero-card", dir)).length).toBe(0);
+
+    await uploadAsset(
+      {
+        previewId: "hero-card",
+        filename: "banner.webp",
+        data: new Uint8Array([9, 8, 7]),
+      },
+      dir,
+    );
+    await deletePreview("hero-card", dir);
+    expect(await listAssets("hero-card", dir)).toEqual([]);
+
+    await createPreview({ id: "expiring", title: "Expiring" }, dir);
+    await uploadAsset(
+      {
+        previewId: "expiring",
+        filename: "doc.pdf",
+        data: new Uint8Array([37, 80, 68, 70]),
+      },
+      dir,
+    );
+    const oldTime = new Date(Date.now() - 40 * 86_400_000);
+    await utimes(previewPath("expiring", dir), oldTime, oldTime);
+    await prunePreviews({ olderThanDays: 30 }, dir);
+    expect(await listAssets("expiring", dir)).toEqual([]);
   });
 });

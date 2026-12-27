@@ -45,6 +45,14 @@
       "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/unsave"
     },
     {
+      "source": "/api/lab/previews/:id/assets",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/assets"
+    },
+    {
+      "source": "/api/lab/previews/:id/assets/:assetId",
+      "destination": "/api/lab/actions?__lab_path=/api/lab/previews/:id/assets/:assetId"
+    },
+    {
       "source": "/openapi.json",
       "destination": "/api/discovery?kind=openapi"
     },

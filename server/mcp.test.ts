@@ -12,6 +12,7 @@ import {
   toRevisionSummary,
   toSummary,
 } from "../src/lab/core";
+import { createMemoryAssetStore } from "./asset-store";
 import type { AuthUser } from "./auth";
 import type { PreviewStore } from "./github-store";
 import { createLabMcpServer } from "./mcp";
@@ -162,8 +163,11 @@ const user: AuthUser = {
   tokenType: "agent_key",
 };
 
-async function connect(store: PreviewStore) {
-  const server = createLabMcpServer({ store, origin, user });
+async function connect(
+  store: PreviewStore,
+  assetStore = createMemoryAssetStore(),
+) {
+  const server = createLabMcpServer({ store, assetStore, origin, user });
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -203,6 +207,9 @@ describe("UI Lab MCP server", () => {
         "restore_preview",
         "set_saved",
         "prune_previews",
+        "list_assets",
+        "upload_asset",
+        "delete_asset",
       ]);
 
       const created = await client.callTool({
@@ -476,6 +483,70 @@ describe("UI Lab MCP server", () => {
         }),
       );
       expect(pruned.deleted).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("uploads, lists, deletes assets, and auto-deletes them with the preview", async () => {
+    const store = memoryStore();
+    const assetStore = createMemoryAssetStore();
+    const { client, close } = await connect(store, assetStore);
+    try {
+      await client.callTool({
+        name: "publish_preview",
+        arguments: {
+          id: "media-card",
+          title: "Media Card",
+          source: "export default () => <div>Media</div>;",
+        },
+      });
+      const uploaded = payload(
+        await client.callTool({
+          name: "upload_asset",
+          arguments: {
+            id: "media-card",
+            filename: "hero.png",
+            dataBase64: Buffer.from([137, 80, 78, 71]).toString("base64"),
+          },
+        }),
+      );
+      const asset = uploaded.asset as { id: string; url: string };
+      expect(asset.url).toBe(`/api/lab/previews/media-card/assets/${asset.id}`);
+
+      const listed = payload(
+        await client.callTool({
+          name: "list_assets",
+          arguments: { id: "media-card" },
+        }),
+      );
+      expect((listed.assets as Array<{ id: string }>).length).toBe(1);
+
+      const second = payload(
+        await client.callTool({
+          name: "upload_asset",
+          arguments: {
+            id: "media-card",
+            filename: "notes.txt",
+            dataBase64: Buffer.from("hello").toString("base64"),
+          },
+        }),
+      );
+      const secondAsset = second.asset as { id: string };
+      await client.callTool({
+        name: "delete_asset",
+        arguments: { id: "media-card", assetId: secondAsset.id },
+      });
+      expect((await assetStore.list("media-card")).length).toBe(1);
+
+      const deleted = payload(
+        await client.callTool({
+          name: "delete_preview",
+          arguments: { id: "media-card" },
+        }),
+      );
+      expect(deleted.deletedAssets).toBe(1);
+      expect(await assetStore.list("media-card")).toEqual([]);
     } finally {
       await close();
     }
